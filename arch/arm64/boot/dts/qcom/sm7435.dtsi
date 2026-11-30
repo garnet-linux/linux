@@ -647,6 +647,8 @@
 
 			/* stock: smmu_sde_unsec_cb iommus = <&apps_smmu 0x800 0x402> */
 			iommus = <&apps_smmu 0x800 0x402>;
+			/* stock: smmu_sde_unsec_cb is dma-coherent */
+			dma-coherent;
 
 			#address-cells = <2>;
 			#size-cells = <2>;

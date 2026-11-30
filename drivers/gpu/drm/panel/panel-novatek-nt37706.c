@@ -368,6 +368,27 @@ static int nt37706_on(struct nt37706_panel *ctx)
 
 	mipi_dsi_msleep(&dsi_ctx, 28);
 
+	/*
+	 * GARNET diag: does the panel answer at all?  Standard DCS reads
+	 * (LP + BTA): 0x0a power mode (0x9c = sleep out + display on),
+	 * 0x0c pixel format, 0x0d display mode, 0xda/0xdb/0xdc ID bytes.
+	 * A timeout/error here means the panel is not responding (power,
+	 * reset or link problem); sane values mean the panel side is alive.
+	 */
+	if (!dsi_ctx.accum_err) {
+		static const u8 regs[] = { 0x0a, 0x0c, 0x0d, 0xda, 0xdb, 0xdc };
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(regs); i++) {
+			u8 v = 0xee;
+			ssize_t r = mipi_dsi_dcs_read(dsi, regs[i], &v, 1);
+
+			dev_info(&dsi->dev,
+				 "GARNET-DBG panel readback reg 0x%02x: ret=%zd val=0x%02x\n",
+				 regs[i], r, v);
+		}
+	}
+
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	return dsi_ctx.accum_err;
@@ -400,6 +421,28 @@ static int nt37706_prepare(struct drm_panel *panel)
 		return ret;
 
 	usleep_range(10000, 11000);
+
+	/*
+	 * GARNET diag: read the panel BEFORE we touch its reset, i.e. while it
+	 * is still in the state UEFI left it (powered, initialised, lit).  If
+	 * even this fails the DSI host read path is the problem, not the panel.
+	 */
+	{
+		struct mipi_dsi_device *dsi = ctx->dsi;
+		static const u8 regs[] = { 0x0a, 0x0d, 0xda, 0xdb, 0xdc };
+		unsigned int i;
+
+		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		for (i = 0; i < ARRAY_SIZE(regs); i++) {
+			u8 v = 0xee;
+			ssize_t r = mipi_dsi_dcs_read(dsi, regs[i], &v, 1);
+
+			dev_info(&dsi->dev,
+				 "GARNET-DBG PRE-RESET readback reg 0x%02x: ret=%zd val=0x%02x\n",
+				 regs[i], r, v);
+		}
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	}
 
 	nt37706_reset(ctx);
 

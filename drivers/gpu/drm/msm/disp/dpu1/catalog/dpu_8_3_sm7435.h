@@ -245,7 +245,7 @@ const struct dpu_mdss_cfg dpu_sm7435_cfg = {
 	.wb = sm7435_wb,
 	.intf_count = ARRAY_SIZE(sm7435_intf),
 	.intf = sm7435_intf,
-	.vbif = &sdm845_vbif,
+	.vbif = &sm7435_vbif,
 	.perf = &sm7435_perf_data,
 };
 

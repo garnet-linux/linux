@@ -1111,6 +1111,14 @@ static bool dpu_crtc_recover_ctl(struct drm_crtc *crtc)
 
 	pr_err("GARNET-DBG crtc%d: ctl reset pending, forcing hard reset\n",
 	       crtc->base.id);
+	{
+		static bool once;
+
+		if (!once) {
+			once = true;
+			dpu_kms_dbg_iommu(_dpu_crtc_get_kms(crtc));
+		}
+	}
 
 	ctl = cstate->mixers[0].lm_ctl;
 	if (ctl && ctl->ops.dbg_dump)

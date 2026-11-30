@@ -56,6 +56,9 @@
 
 extern bool dpu_use_virtual_planes;
 
+struct dpu_kms;
+void dpu_kms_dbg_iommu(struct dpu_kms *dpu_kms);
+
 struct dpu_kms {
 	struct msm_kms base;
 	struct drm_device *dev;

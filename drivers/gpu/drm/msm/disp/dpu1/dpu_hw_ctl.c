@@ -121,6 +121,22 @@ static void dpu_hw_ctl_dbg_note(struct dpu_hw_ctl *ctx, const char *what)
 	       DPU_REG_READ(&ctx->hw, CTL_FETCH_PIPE_ACTIVE),
 	       DPU_REG_READ(&ctx->hw, CTL_START),
 	       DPU_REG_READ(&ctx->hw, CTL_FLUSH));
+	/*
+	 * diag: only for CTL_0 (sits at MDP+0x15000), only when DMA0 is
+	 * actually in the fetch set (so its clock is on) and only for the
+	 * flush notes -- never at init probes of the other CTLs, where the
+	 * computed base is wrong and the reads can hit holes (bus error).
+	 */
+	if (ctx->idx == CTL_0 && !strncmp(what, "flush-", 6) &&
+	    (DPU_REG_READ(&ctx->hw, CTL_FETCH_PIPE_ACTIVE) & BIT(0))) {
+		void __iomem *mdp = ctx->hw.blk_addr - 0x15000;
+
+		pr_err("GARNET-DBG ctl%d: %s dma0 size=%08x addr=%08x stride=%08x fmt=%08x clk2ac=%08x\n",
+		       ctx->idx, what,
+		       readl_relaxed(mdp + 0x24000), readl_relaxed(mdp + 0x24014),
+		       readl_relaxed(mdp + 0x24024), readl_relaxed(mdp + 0x24030),
+		       readl_relaxed(mdp + 0x2ac));
+	}
 }
 
 static inline void dpu_hw_ctl_trigger_start(struct dpu_hw_ctl *ctx)
