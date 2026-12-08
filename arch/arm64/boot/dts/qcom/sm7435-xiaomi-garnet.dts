@@ -4,8 +4,8 @@
  *
  * Boots via Mu-Silicium UEFI (EFI stub), display via GOP framebuffer.
  * Also brings up the embedded UFS device and the dwc3 controller in
- * peripheral mode, high-speed only (the SS/QMP PHY is not initialised by
- * Linux yet).
+ * dual-role (OTG) mode, high-speed only (the SS/QMP PHY is not initialised
+ * by Linux yet).
  */
 
 /dts-v1/;
@@ -150,7 +150,20 @@
 
 &usb {
 	status = "okay";
-	dr_mode = "peripheral";
+	/*
+	 * Dual-role: keep the gadget role as the boot default (ADB/RNDIS is
+	 * the recovery path), but allow switching to host for OTG devices:
+	 *
+	 *   echo host   > /sys/class/usb_role/a600000.usb-role-switch/role
+	 *   echo device > /sys/class/usb_role/a600000.usb-role-switch/role
+	 *
+	 * The Type-C CC/role detection and the PM8350B OTG boost are not
+	 * described yet, so the role is switched by userspace and bus-powered
+	 * peripherals still need VBUS from an external source.
+	 */
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	maximum-speed = "high-speed";
 	/* no SS PHY driver: don't wait for the pipe clock */
 	qcom,select-utmi-as-pipe-clk;
