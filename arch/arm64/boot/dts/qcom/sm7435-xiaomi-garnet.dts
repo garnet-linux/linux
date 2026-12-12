@@ -262,6 +262,18 @@
 	vdda33-supply = <&pm6450_l25>;
 };
 
+/*
+ * HS PHY supplies.  Without these the USB PHY has only dummy regulators
+ * and the rails stay wherever the bootloader left them; the ADSP charger
+ * firmware is then free to power them down when it boots.  Vote them from
+ * Linux so OTG survives the remoteproc bring-up.
+ */
+&usb_hsphy {
+	vdda-pll-supply = <&pm6450_l5>;
+	vdda18-supply = <&pm6450_l23>;
+	vdda33-supply = <&pm6450_l25>;
+};
+
 &usb_hs_out {
 	remote-endpoint = <&pmic_glink_hs_in>;
 };
