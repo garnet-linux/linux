@@ -2,7 +2,7 @@
 /*
  * Xiaomi Redmi Note 13 Pro 5G / POCO X6 5G (garnet)
  *
- * Boots via Mu-Silicium UEFI (EFI stub), display via GOP framebuffer.
+ * Display via GOP framebuffer (EFI stub boot).
  * Also brings up the embedded UFS device and the dwc3 controller in
  * dual-role (OTG) mode, high-speed only (the SS/QMP PHY is not initialised
  * by Linux yet).  The USB Type-C role and VBUS are handled by the charger
@@ -17,7 +17,6 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
 #include "sm7435.dtsi"
-#include "pm6150l.dtsi"
 #include "sm7435-gpu.dtsi"
 
 / {
@@ -135,6 +134,19 @@
 		compatible = "qcom,pm6450-rpmh-regulators";
 		qcom,pmic-id = "b";
 
+		/*
+		 * USB HS PHY 0.88 V rail.  This is shared with the UFS PHY
+		 * (downstream calls it vdda-phy there), which has no regulator
+		 * consumer in this kernel, so keep the rail always on instead
+		 * of letting the USB PHY switch it off when it is suspended.
+		 */
+		pm6450_l5: ldo5 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+		};
+
 		/* WiFi CX/MX */
 		pm6450_l11: ldo11 {
 			regulator-min-microvolt = <348000>;
@@ -146,6 +158,20 @@
 		pm6450_l14: ldo14 {
 			regulator-min-microvolt = <1150000>;
 			regulator-max-microvolt = <1304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* USB HS PHY 1.8 V rail */
+		pm6450_l23: ldo23 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* USB HS PHY 3.072 V rail */
+		pm6450_l25: ldo25 {
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
@@ -196,6 +222,18 @@
 	maximum-speed = "high-speed";
 	/* no SS PHY driver: don't wait for the pipe clock */
 	qcom,select-utmi-as-pipe-clk;
+};
+
+/*
+ * HS PHY supplies.  Without these the USB PHY has only dummy regulators
+ * and the rails stay wherever the bootloader left them; the ADSP charger
+ * firmware is then free to power them down when it boots.  Vote them from
+ * Linux so OTG survives the remoteproc bring-up.
+ */
+&usb_hsphy {
+	vdda-pll-supply = <&pm6450_l5>;
+	vdda18-supply = <&pm6450_l23>;
+	vdda33-supply = <&pm6450_l25>;
 };
 
 &usb_hs_out {
