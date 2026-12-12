@@ -1963,15 +1963,35 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 			ucsi_check_cable(con);
 	}
 
-	/* Only notify USB controller if partner supports USB data */
-	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
+	/*
+	 * A UFP/DFP partner type already implies a USB data role.  Some
+	 * Qualcomm charger firmwares leave PartnerFlags.USB clear for legacy
+	 * OTG adapters, so only force the role back to none for the USB4
+	 * case where the flag really is the only indication.  This matches
+	 * what ucsi_partner_change() does for a hotplugged partner.
+	 */
+	if ((!UCSI_CONSTAT(con, PARTNER_FLAG_USB)) &&
+	    (ucsi->quirks & UCSI_USB4_IMPLIES_USB) &&
+	    !(UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN3) ||
+	      UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4)))
 		u_role = USB_ROLE_NONE;
 
-	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
-	if (ret) {
-		dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
-			con->num, u_role);
-		ret = 0;
+	/*
+	 * Only push a role that we could actually determine.  Reporting
+	 * "none" here makes the controller fall back to its default mode
+	 * and would tear down a role selected by the bootloader or by
+	 * userspace, for example when the root filesystem lives on a USB
+	 * device.  If the firmware has no partner information yet it sends
+	 * a notification once it does, and ucsi_partner_change() clears the
+	 * role when the partner is disconnected.
+	 */
+	if (u_role != USB_ROLE_NONE) {
+		ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+		if (ret) {
+			dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
+				con->num, u_role);
+			ret = 0;
+		}
 	}
 
 	if (con->partner && UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
