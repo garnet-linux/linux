@@ -25,6 +25,25 @@
 
 	chosen {
 		/* Kernel cmdline comes from the bootloader entry (systemd-boot) */
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@b8000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xb8000000 0x0 (1220 * 2712 * 4)>;
+			width = <1220>;
+			height = <2712>;
+			stride = <(1220 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	reserved-memory {
+		splash@b8000000 {
+			reg = <0x0 0xb8000000 0x0 0x2b00000>;
+			no-map;
+		};
 	};
 
 	/*
@@ -222,6 +241,13 @@
 	maximum-speed = "high-speed";
 	/* no SS PHY driver: don't wait for the pipe clock */
 	qcom,select-utmi-as-pipe-clk;
+
+	/*
+	 * The controller runs off the CX rail.  Without a vote of its own,
+	 * Linux can drop CX once another consumer (WPSS) releases it.
+	 */
+	power-domains = <&rpmhpd RPMHPD_CX>;
+	required-opps = <&rpmhpd_opp_nom>;
 };
 
 /*
