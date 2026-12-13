@@ -7,6 +7,8 @@
  */
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
+#include <linux/delay.h>
+#include <linux/module.h>
 #include <linux/sort.h>
 #include <linux/debugfs.h>
 #include <linux/ktime.h>
@@ -434,6 +436,10 @@ static void _dpu_crtc_blend_setup_pipe(struct drm_crtc *crtc,
 		mixer[lm_idx].lm_ctl->ops.update_pending_flush_sspp(mixer[lm_idx].lm_ctl, sspp_idx);
 }
 
+static bool dpu_no_planes;
+module_param_named(no_planes, dpu_no_planes, bool, 0644);
+MODULE_PARM_DESC(no_planes, "Debug: keep planes out of the ctl/mixer config (default: off)");
+
 static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	struct dpu_crtc *dpu_crtc, struct dpu_crtc_mixer *mixer,
 	struct dpu_hw_stage_cfg *stage_cfg)
@@ -453,6 +459,9 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	memset(active_fetch, 0, sizeof(active_fetch));
 	memset(active_pipes, 0, sizeof(active_pipes));
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
+		if (dpu_no_planes)
+			continue;
+
 		state = plane->state;
 		if (!state)
 			continue;
@@ -1111,6 +1120,23 @@ static bool dpu_crtc_recover_ctl(struct drm_crtc *crtc)
 
 	pr_err("GARNET-DBG crtc%d: ctl reset pending, forcing hard reset\n",
 	       crtc->base.id);
+	{
+		struct dpu_kms *dk = _dpu_crtc_get_kms(crtc);
+		static const u32 xins[] = { 0, 1, 5 };
+		int x, t;
+
+		for (x = 0; dk->hw_vbif && x < ARRAY_SIZE(xins); x++) {
+			dk->hw_vbif->ops.set_halt_ctrl(dk->hw_vbif, xins[x], true);
+			for (t = 0; t < 200; t++) {
+				if (dk->hw_vbif->ops.get_halt_ctrl(dk->hw_vbif, xins[x]))
+					break;
+				udelay(10);
+			}
+			pr_err("GARNET-DBG xin%u halt ack=%d after %d us\n",
+			       xins[x], t < 200, t * 10);
+			dk->hw_vbif->ops.set_halt_ctrl(dk->hw_vbif, xins[x], false);
+		}
+	}
 	{
 		static bool once;
 

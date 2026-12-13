@@ -5,6 +5,7 @@
 
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/sprintf.h>
 
 #include <drm/drm_managed.h>
 
@@ -106,7 +107,32 @@ static inline u32 dpu_hw_ctl_get_flush_register(struct dpu_hw_ctl *ctx)
 
 static void dpu_hw_ctl_dbg_dump(struct dpu_hw_ctl *ctx, const char *tag);
 static void dpu_hw_ctl_dbg_probe_flush(struct dpu_hw_ctl *ctx);
+static void dpu_hw_ctl_dbg_drain(struct dpu_hw_ctl *ctx);
 static void dpu_hw_ctl_hard_reset(struct dpu_hw_ctl *ctx, bool reset);
+
+/*
+ * GARNET debug knob (kernel command line, dpu.flush_drain=0 to disable):
+ * after the ctl flush write, sample CTL_FLUSH and CTL_SW_RESET for the first
+ * two flushes.  This is the only way to tell the two remaining stories apart:
+ *  - the flush bits stay set and the sw reset goes pending  => a block in the
+ *    flush set never acknowledges, and its name is the bit that is left,
+ *  - the flush bits drain to 0 and the sw reset still goes pending => the
+ *    reset comes from somewhere else than an undrained flush.
+ */
+static bool dpu_flush_drain = true;
+module_param_named(flush_drain, dpu_flush_drain, bool, 0644);
+MODULE_PARM_DESC(flush_drain, "Trace ctl flush drain on the first flushes (default: on)");
+
+/*
+ * EXPERIMENT (dpu.flush_probe=1): the probe replays flushes and pokes
+ * CTL_SW_RESET_OVERRIDE from the first real commit, so it is off by default.
+ * Note that whenever the "real-sequence" control does not reproduce the stuck
+ * reset (all "swreset now=0 late=0"), the per-bit "X is the trigger" lines
+ * are meaningless: nothing reproduced the reset in the first place.
+ */
+static bool dpu_flush_probe;
+module_param_named(flush_probe, dpu_flush_probe, bool, 0644);
+MODULE_PARM_DESC(flush_probe, "Run the ctl flush/trigger probe on first flush (default: off)");
 
 static void dpu_hw_ctl_dbg_note(struct dpu_hw_ctl *ctx, const char *what)
 {
@@ -194,7 +220,7 @@ static inline void dpu_hw_ctl_trigger_flush_v1(struct dpu_hw_ctl *ctx)
 {
 	int dspp;
 
-	if (!ctx->dbg_probe_done)
+	if (dpu_flush_probe && !ctx->dbg_probe_done)
 		dpu_hw_ctl_dbg_probe_flush(ctx);
 
 	if (ctx->pending_flush_mask & BIT(MERGE_3D_IDX))
@@ -233,6 +259,11 @@ static inline void dpu_hw_ctl_trigger_flush_v1(struct dpu_hw_ctl *ctx)
 	dpu_hw_ctl_dbg_note(ctx, "flush-pre");
 	DPU_REG_WRITE(&ctx->hw, CTL_FLUSH, ctx->pending_flush_mask);
 	dpu_hw_ctl_dbg_note(ctx, "flush-post");
+
+	if (dpu_flush_drain && ctx->dbg_drain_count < 2) {
+		ctx->dbg_drain_count++;
+		dpu_hw_ctl_dbg_drain(ctx);
+	}
 }
 
 static inline void dpu_hw_ctl_trigger_flush(struct dpu_hw_ctl *ctx)
@@ -414,6 +445,10 @@ static void dpu_hw_ctl_update_pending_flush_merge_3d_v1(struct dpu_hw_ctl *ctx,
 static void dpu_hw_ctl_update_pending_flush_dsc_v1(struct dpu_hw_ctl *ctx,
 						   enum dpu_dsc dsc_num)
 {
+	/* dpu.dsc_no_active=1 keeps the DSC out of the flush set as well */
+	if (dpu_dsc_no_active)
+		return;
+
 	ctx->pending_dsc_flush_mask |= BIT(dsc_num - DSC_0);
 	ctx->pending_flush_mask |= BIT(DSC_IDX);
 }
@@ -500,6 +535,31 @@ static void dpu_hw_ctl_dbg_dump(struct dpu_hw_ctl *ctx, const char *tag)
 	       DPU_REG_READ(c, CTL_MERGE_3D_FLUSH),
 	       DPU_REG_READ(c, CTL_CDM_FLUSH),
 	       DPU_REG_READ(c, CTL_PERIPH_FLUSH));
+}
+
+/*
+ * GARNET debug: how fast does CTL_FLUSH drain, and when does the ctl path
+ * raise the hw initiated (sticky) reset?  Sampled right after the flush write.
+ * Runs with the encoder spinlock held (irqs off), so it busy waits.
+ */
+static void dpu_hw_ctl_dbg_drain(struct dpu_hw_ctl *ctx)
+{
+	static const unsigned int at_us[] = { 0, 2, 5, 10, 50, 200 };
+	char trace[160];
+	unsigned int prev = 0;
+	int i, n = 0;
+
+	for (i = 0; i < ARRAY_SIZE(at_us); i++) {
+		if (at_us[i] > prev)
+			udelay(at_us[i] - prev);
+		prev = at_us[i];
+		n += scnprintf(trace + n, sizeof(trace) - n, " %u:%08x/%u",
+			       at_us[i],
+			       DPU_REG_READ(&ctx->hw, CTL_FLUSH),
+			       DPU_REG_READ(&ctx->hw, CTL_SW_RESET) & 0x1);
+	}
+
+	pr_err("GARNET-DBG ctl%d: drain t_us:flush/swreset =%s\n", ctx->idx, trace);
 }
 
 /*

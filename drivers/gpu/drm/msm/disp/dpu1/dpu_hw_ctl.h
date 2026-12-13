@@ -366,6 +366,7 @@ struct dpu_hw_ctl {
 	u32 dbg_count;
 	u32 dbg_dump_count;
 	u32 dbg_probe_done;
+	u32 dbg_drain_count;
 
 	/* ops */
 	struct dpu_hw_ctl_ops ops;

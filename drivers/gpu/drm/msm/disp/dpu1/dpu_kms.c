@@ -58,18 +58,32 @@ bool dpu_use_virtual_planes = true;
 module_param(dpu_use_virtual_planes, bool, 0);
 
 /*
- * The bootloader (UEFI GOP splash) leaves CTL/LM/SSPP programmed and fetching
- * from a physical framebuffer address.  Once the MDSS SMMU context is ours
- * that fetch faults (VBIF source error on the xin), the pipe never drains and
- * the CTL hangs in SW_RESET pending forever.  CTL registers are ignored while
- * a reset is pending, so the stale layer/fetch state can only be removed
- * before that happens: do it here, before the first commit.
+ * EXPERIMENT: the bootloader (UEFI GOP splash) leaves CTL/LM/SSPP programmed
+ * and fetching from a physical framebuffer address, so the theory was that
+ * the stale pipe wedges the CTL once the MDSS SMMU context is ours.
+ *
+ * However this helper writes CTL_FLUSH with the pending-flush bits of *every*
+ * catalog SSPP and mixer, including blocks that are not part of any pipe
+ * (LM2, LM3, DMA1).  A flush bit for a block that is not enabled and clocked
+ * never drains, and the ctl path then raises its hw initiated reset and
+ * ignores CTL_START/CTL_SW_RESET forever.  That is exactly what the stuck
+ * register dump shows: CTL_FLUSH == 0x00021b41, i.e. LM0(6) | LM2(8) |
+ * LM3(9) | VIG0(0) | DMA0(11) | DMA1(12) | ctl-cfg(17), with no INTF(31)
+ * and no DSC(22) bit from any later commit.  So default it off and only
+ * enable it (dpu.quiesce_boot=1) to re-run the experiment.
  */
+static bool dpu_quiesce_boot;
+module_param_named(quiesce_boot, dpu_quiesce_boot, bool, 0644);
+MODULE_PARM_DESC(quiesce_boot, "Quiesce bootloader display pipes at hw init (default: off)");
+
 static void dpu_kms_quiesce_boot_pipes(struct dpu_kms *dpu_kms)
 {
 	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
 	struct dpu_hw_vbif *vbif = dpu_kms->hw_vbif;
 	int i;
+
+	if (!dpu_quiesce_boot)
+		return;
 
 	/* 1. stop the stale pipes from being fetched: drop the xins' traffic */
 	if (vbif && vbif->ops.set_halt_ctrl) {
@@ -1425,6 +1439,18 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x060),
 	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x01c),
 	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x014));
+
+	/*
+	 * GARNET-DBG: drop the VBIF error stickies the PBL/XBL display setup
+	 * left behind.  The bootloader splash pipe fetched from 0xb8000000 at a
+	 * point where the display SMMU had no mapping, so those xins carry a
+	 * stale source error (see the "Unhandled context fault" lines at
+	 * ~0.17s).  Clearing them here makes every later
+	 * "GARNET-DBG VBIF: pnd/src" line mean that *our* fetch errored, which
+	 * is what decides whether the DMA0 flush ack is missing because the
+	 * pipe's memory path is broken.
+	 */
+	dpu_vbif_clear_errors(dpu_kms);
 
 	if (readl_relaxed(dpu_kms->mmio + 0x15000 + 0x030) & 0x1) {
 		u32 v;

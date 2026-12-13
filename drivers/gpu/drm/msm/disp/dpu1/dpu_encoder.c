@@ -38,14 +38,20 @@
 #include "disp/msm_disp_snapshot.h"
 
 /*
- * GARNET debug knobs (kernel command line, e.g. dpu.dsc_once=1):
+ * GARNET debug knob (kernel command line, dpu.dsc_once=1):
  * dsc_once     - program the DSC block and request its flush only once per
  *                enable instead of on every kickoff (downstream only redoes
  *                this when the DSC config is dirty).
+ * Upstream mainline reprograms and reflushes the DSC on every kickoff, and
+ * that matters: CTL_DSC_ACTIVE stays set for as long as the ctl path is
+ * enabled, so a kickoff that advertises the DSC block without flushing it
+ * is exactly the "flush bit for an active block never drains" condition
+ * that makes the ctl path raise its hw initiated reset.  Default off to
+ * match mainline; only turn it on to reproduce the old behaviour.
  */
-static bool dpu_dsc_once = true;
+static bool dpu_dsc_once;
 module_param_named(dsc_once, dpu_dsc_once, bool, 0644);
-MODULE_PARM_DESC(dsc_once, "Program/flush DSC only once per enable (default: on)");
+MODULE_PARM_DESC(dsc_once, "Program/flush DSC only once per enable (default: off)");
 
 #define DPU_DEBUG_ENC(e, fmt, ...) DRM_DEBUG_ATOMIC("enc%d " fmt,\
 		(e) ? (e)->base.base.id : -1, ##__VA_ARGS__)
