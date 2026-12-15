@@ -625,7 +625,7 @@ static const struct dpu_vbif_cfg sdm845_vbif = {
 
 static const struct dpu_vbif_cfg sm7435_vbif = {
 	.len = 0x1040,
-	.features = BIT(DPU_VBIF_QOS_REMAP),
+	.features = BIT(DPU_VBIF_QOS_REMAP) | BIT(DPU_VBIF_DISABLE_SHAREABLE),
 	.xin_halt_timeout = 0x4000,
 	.qos_rp_remap_size = 0x40,
 	.qos_rt_tbl = {

@@ -65,6 +65,19 @@
 		pinctrl-0 = <&ts_vddio_default>;
 	};
 
+	/* Panel 1.8 V I/O rail, switched by PM6150L GPIO9 (vendor vddio). */
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_vddio_default>;
+	};
+
 	/*
 	 * The charger/Type-C firmware running on the ADSP owns CC detection
 	 * and the PM8350B VBUS/OTG boost.  UCSI exposes it to the USB Type-C
@@ -109,6 +122,16 @@
 		bias-disable;
 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
 	};
+
+	panel_vddio_default: panel-vddio-default-state {
+		pins = "gpio9";
+		function = "normal";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+	};
 };
 
 /*
@@ -127,6 +150,17 @@
 			regulator-max-microvolt = <3224000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-boot-on;
+		};
+
+		/*
+		 * Panel 3.0 V analog rail (vendor vci, downstream L4E).
+		 * PM6150L LDO4 is a PMIC5 PLDO with 8 mV steps starting at
+		 * 1.504 V; 3.0 V is an exact supported setting.
+		 */
+		pm6150l_l4: ldo4 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		/* WiFi/BT: 1.8 V XO and the two 3.3 V PA/channel rails */
@@ -191,6 +225,22 @@
 		pm6450_l25: ldo25 {
 			regulator-min-microvolt = <3072000>;
 			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pm8350b-rpmh-regulators";
+		qcom,pmic-id = "d";
+
+		/*
+		 * Panel 1.22 V analog rail (vendor vddd, downstream L1D).
+		 * PM8350B LDO1 is a PMIC5 NLDO with 8 mV steps starting at
+		 * 320 mV, so the vendor's 1.22 V request rounds to 1.224 V.
+		 */
+		pm8350b_l1: ldo1 {
+			regulator-min-microvolt = <1224000>;
+			regulator-max-microvolt = <1224000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
@@ -418,12 +468,11 @@
  * Display: MDSS/DPU -> DSI0 -> Novatek NT37706 (1220x2712 DSC video panel).
  *
  * Downstream: qcom,mdss_dsi_n16_42_02_0b_dsc_vid, reset on TLMM gpio97.
- * The panel rails (vddio 1.8 V, vci 3.0 V, vdd 1.25 V) and the DSI PHY/ctrl
- * rails (PM6450 L5 0.9 V / L16 1.2 V) come from PM6450 RPMh regulators,
- * which have no mainline driver support yet.  They are left enabled by the
- * bootloader, so the supplies are not described here (dummy regulators).
- * TODO: add PM6450 and wire vdds-supply/vdda-supply/vddio-supply/vci-supply/
- * vdd-supply once it exists.
+ * Panel rails follow downstream garnet-sde-display-qrd.dtsi:
+ *   vddio = PM6150L GPIO9 fixed 1.8 V (panel_vddio)
+ *   vci   = PM6150L LDO4 3.0 V      (pm6150l_l4)
+ *   vddd  = PM8350B LDO1 1.224 V    (pm8350b_l1; vendor requests 1.22 V)
+ * DSI PHY/ctrl rails are still left as dummy supplies for now.
  */
 &tlmm {
 	disp_reset_default: disp-reset-default-state {
@@ -444,6 +493,10 @@
 	panel@0 {
 		compatible = "novatek,nt37706";
 		reg = <0>;
+
+		vddio-supply = <&panel_vddio>;
+		vci-supply = <&pm6150l_l4>;
+		vddd-supply = <&pm8350b_l1>;
 
 		reset-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
 

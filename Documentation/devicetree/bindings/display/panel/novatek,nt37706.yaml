@@ -25,7 +25,7 @@ properties:
     description: DSI virtual channel
 
   vci-supply: true
-  vdd-supply: true
+  vddd-supply: true
   vddio-supply: true
   port: true
   reset-gpios: true
@@ -34,7 +34,7 @@ required:
   - compatible
   - reg
   - vci-supply
-  - vdd-supply
+  - vddd-supply
   - vddio-supply
   - port
   - reset-gpios
@@ -54,7 +54,7 @@ examples:
             reg = <0>;
 
             vci-supply = <&vreg_l4e_3p0>;
-            vdd-supply = <&vreg_l1d_1p2>;
+            vddd-supply = <&vreg_l1d_1p2>;
             vddio-supply = <&vreg_l12b_1p8>;
 
             reset-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;

@@ -37,7 +37,7 @@ struct nt37706_panel {
 static const struct regulator_bulk_data nt37706_supplies[] = {
 	{ .supply = "vddio" },
 	{ .supply = "vci" },
-	{ .supply = "vdd" },
+	{ .supply = "vddd" },
 };
 
 static inline struct nt37706_panel *to_nt37706_panel(struct drm_panel *panel)
@@ -108,18 +108,6 @@ static int nt37706_on(struct nt37706_panel *ctx)
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	/*
-	 * The vendor timing node for this panel (n16_42_02_0b) does NOT have
-	 * qcom,mdss-dsc-config-by-manufacture-cmd (that property only exists in
-	 * the n16_36_0d_0a node), so the vendor DSI stack sends the DSC PPS
-	 * (DSI type 0x0a) itself, before the DCS init sequence. Without it the
-	 * DDIC never learns the slice/rate parameters, lights up for a moment
-	 * and then shows nothing. The host has already filled in ctx->dsc
-	 * (picture size, rc parameters, chunk size) at this point.
-	 */
-	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
-	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
-
 	nt37706_switch_page(&dsi_ctx, 0x00);
 	nt37706_write_seq(&dsi_ctx, 0x6f, 0x03);
 	nt37706_write_seq(&dsi_ctx, 0xc0, 0x21);
@@ -184,8 +172,7 @@ static int nt37706_on(struct nt37706_panel *ctx)
 	nt37706_write_seq(&dsi_ctx, 0x3b, 0x00, 0x0b, 0x00, 0x2d);
 	nt37706_write_seq(&dsi_ctx, 0x35, 0x00);
 	nt37706_write_seq(&dsi_ctx, 0x6f, 0x04);
-	/* TEST: initial DBV set here (no DSI cmd DMA once video is running) */
-	nt37706_write_seq(&dsi_ctx, 0x51, 0x01, 0x33);
+	nt37706_write_seq(&dsi_ctx, 0x51, 0x00, 0x00);
 	nt37706_write_seq(&dsi_ctx, 0x53, 0x20);
 	nt37706_write_seq(&dsi_ctx, 0x57, 0x00);
 	nt37706_write_seq(&dsi_ctx, 0x2f, 0x00);
@@ -389,6 +376,17 @@ static int nt37706_on(struct nt37706_panel *ctx)
 		}
 	}
 
+	/*
+	 * Match downstream dsi_display_enable(): the panel's DCS_CMD_SET_ON
+	 * sequence runs first, then the DSC PPS is sent, and only after that
+	 * does the display enable the video engine.  Sending PPS before the
+	 * sleep-out/display-on sequence can be dropped by the DDIC.
+	 */
+	if (!dsi_ctx.accum_err) {
+		drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+		mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+	}
+
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	return dsi_ctx.accum_err;
@@ -541,14 +539,12 @@ static int nt37706_bl_update_status(struct backlight_device *bl)
 	if (!ctx->prepared)
 		return 0;
 
-	/* TEST: no DSI command DMA while video is running */
-	return 0;
-
 	/*
 	 * Not inverted: the vendor HBM commands are 51 07 ff (normal max) and
 	 * 51 0f ff (HBM), i.e. a bigger DBV is brighter. The vendor
 	 * "bl-inverted-dbv" flag only swaps the two bytes for the vendor DCS
-	 * helper, which the *_large() helper below already sends MSB first.
+	 * helper (which sends LSB first), yielding the same MSB-first wire
+	 * bytes as the *_large() helper below.
 	 * Sent in LP mode: an HS write right as the video stream starts leaves
 	 * DSI data lane 0 in a permanent PHY error state (dsi_err_worker
 	 * status=4 flood, DPU vblank timeouts, black panel).
@@ -595,7 +591,12 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return ret;
 
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	/*
+	 * The reset GPIO is active-low. Request it deasserted (physical high)
+	 * so the bootloader's framebuffer and panel state stay alive until
+	 * prepare(), and the pre-reset DCS readback is meaningful.
+	 */
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset GPIO\n");
