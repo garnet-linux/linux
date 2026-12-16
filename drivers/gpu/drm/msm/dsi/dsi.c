@@ -34,7 +34,8 @@ bool msm_dsi_seamless_vfp_ok(struct msm_dsi *msm_dsi,
 	    !drm_panel_has_seamless_mode_set(msm_dsi->panel))
 		return false;
 
-	return a->clock == b->clock && a->flags == b->flags &&
+	return a->vtotal != b->vtotal &&
+	       a->clock == b->clock && a->flags == b->flags &&
 	       a->hdisplay == b->hdisplay && a->hsync_start == b->hsync_start &&
 	       a->hsync_end == b->hsync_end && a->htotal == b->htotal &&
 	       a->hskew == b->hskew && a->vdisplay == b->vdisplay &&
