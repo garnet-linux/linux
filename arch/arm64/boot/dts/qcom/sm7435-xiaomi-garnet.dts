@@ -2,7 +2,8 @@
 /*
  * Xiaomi Redmi Note 13 Pro 5G / POCO X6 5G (garnet)
  *
- * Display via GOP framebuffer (EFI stub boot).
+ * Display: simpledrm on the UEFI GOP framebuffer (EFI stub boot), then
+ * native MSM DPU/DSI takes over the boot-initialised N16 PA panel.
  * Also brings up the embedded UFS device and the dwc3 controller in
  * dual-role (OTG) mode, high-speed only (the SS/QMP PHY is not initialised
  * by Linux yet).  The USB Type-C role and VBUS are handled by the charger
@@ -23,26 +24,18 @@
 	model = "Xiaomi Redmi Note 13 Pro 5G";
 	compatible = "xiaomi,garnet", "qcom,sm7435";
 
-	chosen {
-		/* Kernel cmdline comes from the bootloader entry (systemd-boot) */
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
-		framebuffer@b8000000 {
-			compatible = "simple-framebuffer";
-			reg = <0x0 0xb8000000 0x0 (1220 * 2712 * 4)>;
-			width = <1220>;
-			height = <2712>;
-			stride = <(1220 * 4)>;
-			format = "a8r8g8b8";
-		};
-	};
+	/*
+	 * No /chosen simple-framebuffer: it would disable sysfb, and the
+	 * firmware framebuffer comes from the UEFI GOP (U-Boot bootefi).
+	 * The splash stays reserved for the native DPU handoff.
+	 */
 
 	reserved-memory {
 		splash@b8000000 {
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
 			no-map;
+			/* Keep the splash mapped until DPU stops the firmware scanout. */
+			iommu-addresses = <&mdss 0x0 0xb8000000 0x0 0x2b00000>;
 		};
 	};
 
@@ -63,6 +56,20 @@
 		regulator-boot-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts_vddio_default>;
+	};
+
+	/* Panel 1.8 V I/O rail, switched by PM6150L GPIO9 (vendor vddio). */
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_vddio_default>;
 	};
 
 	/*
@@ -109,6 +116,16 @@
 		bias-disable;
 		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
 	};
+
+	panel_vddio_default: panel-vddio-default-state {
+		pins = "gpio9";
+		function = "normal";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+	};
 };
 
 /*
@@ -127,6 +144,19 @@
 			regulator-max-microvolt = <3224000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 			regulator-boot-on;
+		};
+
+		/*
+		 * Panel 3.0 V analog rail (vendor vci, downstream L4E).
+		 * PM6150L LDO4 is a PMIC5 PLDO with 8 mV steps starting at
+		 * 1.504 V; 3.0 V is an exact supported setting.
+		 */
+		pm6150l_l4: ldo4 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
 		};
 
 		/* WiFi/BT: 1.8 V XO and the two 3.3 V PA/channel rails */
@@ -192,6 +222,25 @@
 			regulator-min-microvolt = <3072000>;
 			regulator-max-microvolt = <3072000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pm8350b-rpmh-regulators";
+		qcom,pmic-id = "d";
+
+		/*
+		 * Panel core rail (vendor vddd, downstream L1D).
+		 * PM8350B LDO1 is a PMIC5 NLDO with 8 mV steps starting at
+		 * 320 mV. The N16 PA panel runs at the first step at or above
+		 * 1.25 V, as set by the bootloader.
+		 */
+		pm8350b_l1: ldo1 {
+			regulator-min-microvolt = <1256000>;
+			regulator-max-microvolt = <1256000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
 		};
 	};
 };
@@ -399,5 +448,65 @@
 };
 
 &gmu {
+	status = "okay";
+};
+
+/*
+ * Display: MDSS/DPU -> DSI0 -> Novatek NT37706 (1220x2712 DSC video panel).
+ *
+ * Downstream: qcom,mdss_dsi_n16_36_0d_0a_dsc_vid (N16 PA), reset on
+ * TLMM gpio97. Panel rails stay on so the boot panel can be reused.
+ * Panel rails follow downstream garnet-sde-display-qrd.dtsi:
+ *   vddio = PM6150L GPIO9 fixed 1.8 V (panel_vddio)
+ *   vci   = PM6150L LDO4 3.0 V      (pm6150l_l4)
+ *   vddd  = PM8350B LDO1 1.256 V    (pm8350b_l1)
+ * DSI PHY/ctrl rails are still left as dummy supplies for now.
+ */
+&tlmm {
+	disp_reset_default: disp-reset-default-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+&mdss {
+	/* No MDSS reset: it would kill the firmware scanout before handoff. */
+	/delete-property/ resets;
+	memory-region = <&{/reserved-memory/splash@b8000000}>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+
+	panel@0 {
+		compatible = "xiaomi,garnet-n16-pa";
+		reg = <0>;
+
+		vddio-supply = <&panel_vddio>;
+		vci-supply = <&pm6150l_l4>;
+		vddd-supply = <&pm8350b_l1>;
+
+		reset-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&disp_reset_default>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
 	status = "okay";
 };

@@ -135,7 +135,7 @@ static void drm_mode_to_intf_timing_params(
 		 * fractional part if there is fraction
 		 */
 		timing->width = DIV_ROUND_UP(timing->width * drm_dsc_get_bpp_int(dsc),
-					     dsc->bits_per_component * 3);
+					     dpu_encoder_dsi_bits_per_pclk(phys_enc->parent));
 		timing->xres = timing->width;
 		timing->dce_bytes_per_line = msm_dsc_get_bytes_per_line(dsc);
 	}

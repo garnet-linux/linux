@@ -11,6 +11,7 @@
 
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/iopoll.h>
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
 
@@ -1174,6 +1175,22 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		goto err_pm_put;
 	}
 
+	/* Drain firmware scanout before switching away from its IOVA domain. */
+	if (of_machine_is_compatible("xiaomi,garnet") &&
+	    of_property_present(dev->dev->parent->of_node, "memory-region") &&
+	    of_device_is_compatible(dev->dev->of_node, "qcom,sm7435-dpu")) {
+		void __iomem *intf = dpu_kms->mmio + 0x35000;
+		u32 status;
+
+		writel(0, intf);
+		rc = readl_poll_timeout(intf + 0x26c, status, !(status & BIT(0)),
+					100, 50000);
+		if (rc) {
+			DPU_ERROR("PA INTF1 did not stop: %x\n", status);
+			goto err_pm_put;
+		}
+	}
+
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as
 	 * clocks, regulators, GDSC/MMAGIC, ioremap the register ranges etc
@@ -1506,6 +1523,7 @@ static const struct of_device_id dpu_dt_match[] = {
 	{ .compatible = "qcom,sm6350-dpu", .data = &dpu_sm6350_cfg, },
 	{ .compatible = "qcom,sm6375-dpu", .data = &dpu_sm6375_cfg, },
 	{ .compatible = "qcom,sm7150-dpu", .data = &dpu_sm7150_cfg, },
+	{ .compatible = "qcom,sm7435-dpu", .data = &dpu_sm7435_cfg, },
 	{ .compatible = "qcom,sm8150-dpu", .data = &dpu_sm8150_cfg, },
 	{ .compatible = "qcom,sm8250-dpu", .data = &dpu_sm8250_cfg, },
 	{ .compatible = "qcom,sm8350-dpu", .data = &dpu_sm8350_cfg, },
