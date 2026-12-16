@@ -2,7 +2,14 @@
 
 One kernel Image supports both display paths. Select the DTB before boot
 using the **active** Android panel name, not a list of supported panels.
-The same selection applies to EFI and booti:
+
+**Upgrading from the single-DTB build?** Replace the old DTB alongside
+the kernel. The old `sm7435-xiaomi-garnet.dtb` enables native PA even
+on an unknown panel. The new file with that name selects simpledrm.
+Check `devicetree` in systemd-boot or `FDT` in extlinux against the
+filenames below.
+
+Use the same DTB for EFI and booti:
 
 - N16 PA `36 0d 0a` (`xiaomi 36 0d 0a video mode dsc dsi panel`):
   `sm7435-xiaomi-garnet-pa-native.dtb`. Firmware splash until MSM takes
@@ -10,6 +17,9 @@ The same selection applies to EFI and booti:
 - N16 `42 02 0b`, `41 02 0c`, other or unknown:
   `sm7435-xiaomi-garnet.dtb`. Simpledrm uses the firmware framebuffer;
   no native DSI commands, refresh switching or panel brightness control.
+
+Both paths were tested on a physical N16 PA. The other panel IDs were
+used to test selection only; their hardware is still unverified.
 
 The bootloader must leave the 1220×2712 framebuffer at 0xb8000000 with
 4880-byte stride. The DTB selects the driver; the kernel cannot identify
