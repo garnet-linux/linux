@@ -69,6 +69,14 @@ struct msm_kms_funcs {
 	int (*check_mode_changed)(struct msm_kms *kms, struct drm_atomic_commit *state);
 
 	/**
+	 * @check_seamless:
+	 *
+	 * Optional. Runs after drm_atomic_helper_check_modeset() and may clear
+	 * mode_changed for mode changes the hardware applies without a modeset.
+	 */
+	void (*check_seamless)(struct msm_kms *kms, struct drm_atomic_commit *state);
+
+	/**
 	 * Prepare for atomic commit.  This is called after any previous
 	 * (async or otherwise) commit has completed.
 	 */
