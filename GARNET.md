@@ -1,10 +1,13 @@
 # Xiaomi Garnet (Redmi Note 13 Pro 5G / POCO X6 5G)
 
-Display: U-Boot exposes the bootloader splash as a UEFI GOP framebuffer.
-With an EFI stub boot, simpledrm shows the console on it, then msm takes
-over the panel the bootloader initialised (N16 PA,
-`qcom,mdss_dsi_n16_36_0d_0a_dsc_vid`). One DTB, no display-specific kernel
-arguments.
+This build targets the N16 PA panel (`36 0d 0a`, Android name
+`xiaomi 36 0d 0a video mode dsc dsi panel`). The firmware splash stays
+visible until MSM provides the first console. EFI and `booti` use the
+same DTB and need no display-specific kernel arguments.
+
+The panel starts at 1220×2712 at 60 Hz. Select 90 or 120 Hz in your
+compositor without changing resolution. Configure scaling in the desktop
+environment.
 
 ## Build
 
@@ -13,9 +16,8 @@ make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig garnet-display-panel.
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image qcom/sm7435-xiaomi-garnet.dtb
 ```
 
-`garnet-display-panel.config` is `garnet.config` plus the native
-DISPCC/NT37706 panel options; use plain `garnet.config` for builds without
-the native display panel.
+Use `garnet-display-panel.config` for the native display driver and MSM
+console.
 
 - `arch/arm64/boot/Image` (EFI stub) -> ESP `/vmlinuz`
 - `arch/arm64/boot/dts/qcom/sm7435-xiaomi-garnet.dtb` -> ESP `/sm7435-xiaomi-garnet.dtb`
@@ -79,7 +81,6 @@ In the U-Boot menu (Volume Down opens it) choose `Boot`
 
 ```
 efi: EFI v2.11 by Das U-Boot
-[drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
 panel-novatek-nt37706 ae94000.dsi.0: pa_reuse_boot: deferring DCS until video
 msm_dpu ae01000.display-controller: [drm] fb0: msm-kmsdrmfb frame buffer device
 panel-novatek-nt37706 ae94000.dsi.0: PA after brightness: power mode=0x9c
@@ -90,9 +91,8 @@ panel-novatek-nt37706 ae94000.dsi.0: PA after brightness: power mode=0x9c
 expected. `power mode=0xc` means the panel stayed in sleep: send the whole
 `dmesg`.
 
-Booting the same DTB with `booti` (extlinux) also works, but without
-the simpledrm console before msm: the screen keeps the splash until msm
-takes over.
+The EFI line is absent with `booti`. Check 60 → 90 → 120 → 60 Hz and
+verify that the selected rate survives turning the display off and on.
 
 `panel_novatek_nt37706.pa_reuse_boot=0` forces a full panel init on the
 first prepare (debug only; it leaves the screen black on this device).
