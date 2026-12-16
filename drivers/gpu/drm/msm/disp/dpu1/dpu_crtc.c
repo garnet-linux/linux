@@ -1105,9 +1105,25 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 		}
 	}
 
+	/*
+	 * Count the frame before kickoff: a vblank right after the flush can
+	 * deliver frame-done before this function returns. Counting it later
+	 * lets the event worker drop that frame-done and leaves frame_pending
+	 * stuck at 1 until the next disable times out.
+	 */
+	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
+		/* acquire bandwidth and other resources */
+		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
+	} else
+		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
+
+	reinit_completion(&dpu_crtc->frame_done_comp);
+
 	if (drm_crtc_in_clone_mode(crtc->state)) {
-		if (dpu_crtc_kickoff_clone_mode(crtc))
+		if (dpu_crtc_kickoff_clone_mode(crtc)) {
+			atomic_dec(&dpu_crtc->frame_pending);
 			goto end;
+		}
 	} else {
 		/*
 		 * Encoder will flush/start now, unless it has a tx pending.
@@ -1121,20 +1137,13 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 
 		drm_for_each_encoder_mask(encoder, crtc->dev,
 				crtc->state->encoder_mask) {
-			dpu_encoder_kickoff(encoder);
+			/* Arm before kickoff: frame-done can beat the return. */
 			dpu_encoder_start_frame_done_timer(encoder);
+			dpu_encoder_kickoff(encoder);
 		}
 	}
 
-	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
-		/* acquire bandwidth and other resources */
-		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
-	} else
-		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
-
 	dpu_crtc->play_count++;
-
-	reinit_completion(&dpu_crtc->frame_done_comp);
 
 end:
 	DPU_ATRACE_END("crtc_commit");
