@@ -3,7 +3,6 @@
  */
 
 #include <linux/debugfs.h>
-#include <linux/module.h>
 
 #include "dpu_hwio.h"
 #include "dpu_hw_catalog.h"
@@ -444,10 +443,6 @@ void dpu_hw_sspp_setup_scaler3(struct dpu_hw_sspp *ctx,
 /*
  * dpu_hw_sspp_setup_rects()
  */
-static bool garnet_tiny;
-module_param(garnet_tiny, bool, 0644);
-MODULE_PARM_DESC(garnet_tiny, "GARNET debug: fetch only a 64x64 plane region");
-
 static void dpu_hw_sspp_setup_rects(struct dpu_sw_pipe *pipe,
 		struct dpu_sw_pipe_cfg *cfg)
 {
@@ -472,17 +467,6 @@ static void dpu_hw_sspp_setup_rects(struct dpu_sw_pipe *pipe,
 
 	dpu_hw_setup_rects_impl(pipe, cfg, ctx, src_size_off,
 				src_xy_off, out_size_off, out_xy_off);
-
-	/*
-	 * GARNET experiment (boot with msm.garnet_tiny=1): fetch only a 64x64
-	 * corner of the plane.  If the CTL/VBIF hang goes away with a tiny
-	 * fetch but not with the full 1220x2712 one, the problem is the
-	 * memory path / bandwidth, not the plane programming.
-	 */
-	if (garnet_tiny) {
-		DPU_REG_WRITE(&ctx->hw, src_size_off, (64 << 16) | 64);
-		DPU_REG_WRITE(&ctx->hw, out_size_off, (64 << 16) | 64);
-	}
 }
 
 static void dpu_hw_sspp_setup_sourceaddress(struct dpu_sw_pipe *pipe,
@@ -494,16 +478,6 @@ static void dpu_hw_sspp_setup_sourceaddress(struct dpu_sw_pipe *pipe,
 
 	if (!ctx)
 		return;
-
-	{
-		static int dbg_cnt;
-
-		if (dbg_cnt++ < 12)
-			pr_err("GARNET-DBG sspp%d rect%d addr %08x %08x %08x %08x\n",
-			       ctx->idx, pipe->multirect_index,
-			       layout->plane_addr[0], layout->plane_addr[1],
-			       layout->plane_addr[2], layout->plane_addr[3]);
-	}
 
 	if (pipe->multirect_index == DPU_SSPP_RECT_SOLO) {
 		for (i = 0; i < ARRAY_SIZE(layout->plane_addr); i++)

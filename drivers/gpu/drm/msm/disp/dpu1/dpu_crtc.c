@@ -7,8 +7,6 @@
  */
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
-#include <linux/delay.h>
-#include <linux/module.h>
 #include <linux/sort.h>
 #include <linux/debugfs.h>
 #include <linux/ktime.h>
@@ -436,10 +434,6 @@ static void _dpu_crtc_blend_setup_pipe(struct drm_crtc *crtc,
 		mixer[lm_idx].lm_ctl->ops.update_pending_flush_sspp(mixer[lm_idx].lm_ctl, sspp_idx);
 }
 
-static bool dpu_no_planes;
-module_param_named(no_planes, dpu_no_planes, bool, 0644);
-MODULE_PARM_DESC(no_planes, "Debug: keep planes out of the ctl/mixer config (default: off)");
-
 static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	struct dpu_crtc *dpu_crtc, struct dpu_crtc_mixer *mixer,
 	struct dpu_hw_stage_cfg *stage_cfg)
@@ -459,9 +453,6 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 	memset(active_fetch, 0, sizeof(active_fetch));
 	memset(active_pipes, 0, sizeof(active_pipes));
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
-		if (dpu_no_planes)
-			continue;
-
 		state = plane->state;
 		if (!state)
 			continue;
@@ -1086,129 +1077,6 @@ static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 }
 
 /**
- * dpu_crtc_recover_ctl - recover a stuck hw initiated ctl reset
- * @crtc: Pointer to drm crtc object
- *
- * The ctl path can reset itself when it detects an error.  On this platform
- * the resulting reset request stays set forever, and releasing it with
- * CTL_SW_RESET_OVERRIDE alone leaves the ctl path without any configuration,
- * which immediately triggers another reset.  Mirror downstream
- * sde_crtc_reset_hw(): keep the ctl path in reset while the layer/interface
- * configuration is rewritten, then release it.
- *
- * Returns: true if the ctl path was hard reset and reprogrammed
- */
-static bool dpu_crtc_recover_ctl(struct drm_crtc *crtc)
-{
-	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
-	struct dpu_hw_ctl *ctl;
-	struct drm_encoder *encoder;
-	bool pending = false;
-	int i;
-
-	for (i = 0; i < cstate->num_mixers; i++) {
-		ctl = cstate->mixers[i].lm_ctl;
-		if (ctl && ctl->ops.is_reset_pending && ctl->ops.hard_reset &&
-		    ctl->ops.is_reset_pending(ctl)) {
-			pending = true;
-			break;
-		}
-	}
-
-	if (!pending)
-		return false;
-
-	pr_err("GARNET-DBG crtc%d: ctl reset pending, forcing hard reset\n",
-	       crtc->base.id);
-	{
-		struct dpu_kms *dk = _dpu_crtc_get_kms(crtc);
-		static const u32 xins[] = { 0, 1, 5 };
-		int x, t;
-
-		for (x = 0; dk->hw_vbif && x < ARRAY_SIZE(xins); x++) {
-			dk->hw_vbif->ops.set_halt_ctrl(dk->hw_vbif, xins[x], true);
-			for (t = 0; t < 200; t++) {
-				if (dk->hw_vbif->ops.get_halt_ctrl(dk->hw_vbif, xins[x]))
-					break;
-				udelay(10);
-			}
-			pr_err("GARNET-DBG xin%u halt ack=%d after %d us\n",
-			       xins[x], t < 200, t * 10);
-			dk->hw_vbif->ops.set_halt_ctrl(dk->hw_vbif, xins[x], false);
-		}
-	}
-	{
-		static bool once;
-
-		if (!once) {
-			once = true;
-			dpu_kms_dbg_iommu(_dpu_crtc_get_kms(crtc));
-		}
-	}
-
-	ctl = cstate->mixers[0].lm_ctl;
-	if (ctl && ctl->ops.dbg_dump)
-		ctl->ops.dbg_dump(ctl, "recover-pre");
-
-	/*
-	 * The plain sw reset is what downstream tries first, and it is the only
-	 * thing that actually resets the ctl path state machine.  Try it before
-	 * falling back to the override dance.
-	 */
-	if (ctl && ctl->ops.reset && ctl->ops.is_reset_pending) {
-		int rc = ctl->ops.reset(ctl);
-
-		pr_err("GARNET-DBG crtc%d: plain sw reset rc=%d swreset=%d\n",
-		       crtc->base.id, rc,
-		       ctl->ops.is_reset_pending(ctl) ? 1 : 0);
-		if (!rc) {
-			/* the reset cleared the ctl config, rewrite it */
-			_dpu_crtc_blend_setup(crtc);
-			drm_for_each_encoder_mask(encoder, crtc->dev,
-						  crtc->state->encoder_mask)
-				dpu_encoder_restore_intf_cfg(encoder);
-			goto done;
-		}
-	}
-
-	/* force all ctl paths of this crtc into reset at the same time */
-	for (i = 0; i < cstate->num_mixers; i++) {
-		ctl = cstate->mixers[i].lm_ctl;
-		if (ctl && ctl->ops.hard_reset)
-			ctl->ops.hard_reset(ctl, true);
-	}
-
-	/* reprogram the whole ctl path while it is held in reset */
-	_dpu_crtc_blend_setup(crtc);
-
-	drm_for_each_encoder_mask(encoder, crtc->dev,
-				  crtc->state->encoder_mask)
-		dpu_encoder_restore_intf_cfg(encoder);
-
-	/* take the ctl paths out of reset again */
-	for (i = cstate->num_mixers - 1; i >= 0; i--) {
-		ctl = cstate->mixers[i].lm_ctl;
-		if (ctl && ctl->ops.hard_reset)
-			ctl->ops.hard_reset(ctl, false);
-	}
-
-done:
-	for (i = 0; i < cstate->num_mixers; i++) {
-		ctl = cstate->mixers[i].lm_ctl;
-		if (ctl && ctl->ops.is_reset_pending &&
-		    ctl->ops.is_reset_pending(ctl))
-			pr_err("GARNET-DBG crtc%d: ctl%d still in reset after recovery\n",
-			       crtc->base.id, ctl->idx - CTL_0);
-	}
-
-	ctl = cstate->mixers[0].lm_ctl;
-	if (ctl && ctl->ops.dbg_dump)
-		ctl->ops.dbg_dump(ctl, "recover-post");
-
-	return true;
-}
-
-/**
  * dpu_crtc_commit_kickoff - trigger kickoff of the commit for this crtc
  * @crtc: Pointer to drm crtc object
  */
@@ -1236,12 +1104,6 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 			goto end;
 		}
 	}
-
-	/*
-	 * The hw initiated ctl reset might have triggered during the last
-	 * frame.  Recover it before the ctl path is kicked off again.
-	 */
-	dpu_crtc_recover_ctl(crtc);
 
 	if (drm_crtc_in_clone_mode(crtc->state)) {
 		if (dpu_crtc_kickoff_clone_mode(crtc))

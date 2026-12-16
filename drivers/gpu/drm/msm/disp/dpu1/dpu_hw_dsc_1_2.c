@@ -4,6 +4,8 @@
  * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved
  */
 
+#include <linux/of.h>
+
 #include <drm/drm_managed.h>
 
 #include <drm/display/drm_dsc_helper.h>
@@ -68,6 +70,26 @@ static int _dsc_calc_output_buf_max_addr(struct dpu_hw_dsc *hw_dsc, int num_soft
 	return max_addr - 1;
 };
 
+/* Garnet N16 PA: match the bootloader DF_CTRL (initial_lines=3, max_addr=299). */
+static bool dpu_hw_dsc_pa_df_active(const struct drm_dsc_config *dsc, u32 mode)
+{
+	struct device_node *panel;
+	bool ret;
+
+	if (mode != DSC_MODE_VIDEO ||
+	    dsc->pic_width != 1220 || dsc->pic_height != 2712 ||
+	    dsc->slice_width != 610 || dsc->slice_height != 12 ||
+	    dsc->slice_count != 2)
+		return false;
+
+	panel = of_find_compatible_node(NULL, NULL, "xiaomi,garnet-n16-pa");
+	ret = panel && of_node_name_eq(panel, "panel") &&
+	      of_device_is_available(panel);
+	of_node_put(panel);
+
+	return ret;
+}
+
 static void dpu_hw_dsc_disable_1_2(struct dpu_hw_dsc *hw_dsc)
 {
 	struct dpu_hw_blk_reg_map *hw;
@@ -117,12 +139,16 @@ static void dpu_hw_dsc_config_1_2(struct dpu_hw_dsc *hw_dsc,
 
 	DPU_REG_WRITE(hw, DSC_CMN_MAIN_CNF, data);
 
-	data = (initial_lines & 0xff);
+	if (dpu_hw_dsc_pa_df_active(dsc, mode)) {
+		data = 3;
+		data |= 299 << 18;
+	} else {
+		data = (initial_lines & 0xff);
+		data |= (_dsc_calc_output_buf_max_addr(hw_dsc, num_active_slice_per_enc) << 18);
+	}
 
 	if (mode & DSC_MODE_VIDEO)
 		data |= BIT(9);
-
-	data |= (_dsc_calc_output_buf_max_addr(hw_dsc, num_active_slice_per_enc) << 18);
 
 	DPU_REG_WRITE(hw, sblk->enc.base + ENC_DF_CTRL, data);
 

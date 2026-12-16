@@ -9,9 +9,9 @@
 
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
-#include <linux/iommu.h>
 #include <linux/debugfs.h>
 #include <linux/dma-buf.h>
+#include <linux/iopoll.h>
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
 
@@ -32,7 +32,6 @@
 #include "dpu_crtc.h"
 #include "dpu_encoder.h"
 #include "dpu_formats.h"
-#include "dpu_hw_ctl.h"
 #include "dpu_hw_vbif.h"
 #include "dpu_kms.h"
 #include "dpu_plane.h"
@@ -56,146 +55,6 @@
 
 bool dpu_use_virtual_planes = true;
 module_param(dpu_use_virtual_planes, bool, 0);
-
-/*
- * EXPERIMENT: the bootloader (UEFI GOP splash) leaves CTL/LM/SSPP programmed
- * and fetching from a physical framebuffer address, so the theory was that
- * the stale pipe wedges the CTL once the MDSS SMMU context is ours.
- *
- * However this helper writes CTL_FLUSH with the pending-flush bits of *every*
- * catalog SSPP and mixer, including blocks that are not part of any pipe
- * (LM2, LM3, DMA1).  A flush bit for a block that is not enabled and clocked
- * never drains, and the ctl path then raises its hw initiated reset and
- * ignores CTL_START/CTL_SW_RESET forever.  That is exactly what the stuck
- * register dump shows: CTL_FLUSH == 0x00021b41, i.e. LM0(6) | LM2(8) |
- * LM3(9) | VIG0(0) | DMA0(11) | DMA1(12) | ctl-cfg(17), with no INTF(31)
- * and no DSC(22) bit from any later commit.  So default it off and only
- * enable it (dpu.quiesce_boot=1) to re-run the experiment.
- */
-static bool dpu_quiesce_boot;
-module_param_named(quiesce_boot, dpu_quiesce_boot, bool, 0644);
-MODULE_PARM_DESC(quiesce_boot, "Quiesce bootloader display pipes at hw init (default: off)");
-
-static void dpu_kms_quiesce_boot_pipes(struct dpu_kms *dpu_kms)
-{
-	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
-	struct dpu_hw_vbif *vbif = dpu_kms->hw_vbif;
-	int i;
-
-	if (!dpu_quiesce_boot)
-		return;
-
-	/* 1. stop the stale pipes from being fetched: drop the xins' traffic */
-	if (vbif && vbif->ops.set_halt_ctrl) {
-		for (i = 0; i < cat->sspp_count; i++)
-			vbif->ops.set_halt_ctrl(vbif, cat->sspp[i].xin_id, true);
-		usleep_range(200, 300);
-		for (i = 0; i < cat->sspp_count; i++)
-			vbif->ops.set_halt_ctrl(vbif, cat->sspp[i].xin_id, false);
-	}
-	dpu_vbif_clear_errors(dpu_kms);
-
-	/* 2. clear every CTL's stale layer + fetch config and latch it */
-	for (i = 0; i < cat->ctl_count; i++) {
-		struct dpu_hw_ctl *ctl;
-		int j;
-
-		if (!dpu_kms->rm.ctl_blks[i])
-			continue;
-		ctl = to_dpu_hw_ctl(dpu_kms->rm.ctl_blks[i]);
-
-		if (ctl->ops.is_reset_pending && ctl->ops.is_reset_pending(ctl)) {
-			pr_err("GARNET-DBG ctl%d already in reset at init\n", i);
-			continue;
-		}
-		if (!ctl->ops.clear_all_blendstages)
-			continue;
-
-		ctl->ops.clear_all_blendstages(ctl);
-
-		for (j = 0; j < cat->mixer_count; j++)
-			ctl->ops.update_pending_flush_mixer(ctl, cat->mixer[j].id);
-		for (j = 0; j < cat->sspp_count; j++)
-			ctl->ops.update_pending_flush_sspp(ctl, cat->sspp[j].id);
-		ctl->ops.trigger_flush(ctl);
-	}
-
-	/* let the (still running) timing engine latch it, then drop old errors */
-	msleep(40);
-	dpu_vbif_clear_errors(dpu_kms);
-}
-
-/*
- * GARNET experiment: something in the display path issues a read at iova 0
- * (arm-smmu: translation fault, iova=0x0, SID 0x800) right when the first
- * flush starts the plane fetch, which errors the VBIF xin and hangs the CTL
- * reset.  Back iova 0 with a zeroed page so that read succeeds, to find out
- * whether that stray read is the whole problem.
- */
-static void dpu_kms_map_null_page(struct dpu_kms *dpu_kms)
-{
-	struct device *mdss = dpu_kms->pdev->dev.parent;
-	struct iommu_domain *d = iommu_get_domain_for_dev(mdss);
-	struct page *pg;
-	int ret;
-
-	if (!d)
-		return;
-
-	pg = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!pg)
-		return;
-
-	ret = iommu_map(d, 0, page_to_phys(pg), PAGE_SIZE,
-			IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
-	pr_err("GARNET-DBG null page at iova 0: ret=%d\n", ret);
-	if (ret)
-		__free_page(pg);
-}
-
-static void dpu_dbg_dump(const char *tag, void __iomem *base, u32 off, u32 len)
-{
-	u32 o;
-
-	if (!base)
-		return;
-	for (o = off; o < off + len; o += 32)
-		pr_err("GARNET-DBG %s %05x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		       tag, o,
-		       readl_relaxed(base + o), readl_relaxed(base + o + 4),
-		       readl_relaxed(base + o + 8), readl_relaxed(base + o + 12),
-		       readl_relaxed(base + o + 16), readl_relaxed(base + o + 20),
-		       readl_relaxed(base + o + 24), readl_relaxed(base + o + 28));
-}
-
-/* GARNET-DBG: what does the display SMMU domain actually look like? */
-void dpu_kms_dbg_iommu(struct dpu_kms *dpu_kms)
-{
-	static const unsigned long probe[] = { 0x0, 0x1000, 0x2000, 0x3000, 0x20000, 0x100000 };
-	struct device *mdss = dpu_kms->pdev->dev.parent;
-	struct iommu_domain *d = iommu_get_domain_for_dev(mdss);
-	int i;
-
-	pr_err("GARNET-DBG iommu: mdss dev domain=%p type=0x%x fwspec=%d\n",
-	       d, d ? d->type : 0xffff, dev_iommu_fwspec_get(mdss) ? 1 : 0);
-	if (!d)
-		return;
-	for (i = 0; i < ARRAY_SIZE(probe); i++)
-		pr_err("GARNET-DBG iommu: iova 0x%lx -> phys %pa\n", probe[i],
-		       &(phys_addr_t){ iommu_iova_to_phys(d, probe[i]) });
-
-	/* plane + top + vbif state at the moment the ctl hangs */
-	dpu_dbg_dump("dma0", dpu_kms->mmio, 0x24000, 0x200);
-	dpu_dbg_dump("top", dpu_kms->mmio, 0x0, 0x2e0);
-	dpu_dbg_dump("vbif", dpu_kms->vbif, 0x100, 0xc0);
-	dpu_dbg_dump("vbif", dpu_kms->vbif, 0x200, 0x20);
-	/* downstream of the plane: where does the pipeline stall? */
-	dpu_dbg_dump("ctl0", dpu_kms->mmio, 0x15000, 0x200);
-	dpu_dbg_dump("lm0", dpu_kms->mmio, 0x44000, 0x100);
-	dpu_dbg_dump("pp0", dpu_kms->mmio, 0x69000, 0x100);
-	dpu_dbg_dump("intf1", dpu_kms->mmio, 0x35000, 0x300);
-	dpu_dbg_dump("dsc0", dpu_kms->mmio, 0x80000, 0x80);
-}
 
 static int dpu_kms_hw_init(struct msm_kms *kms);
 static void _dpu_kms_mmu_destroy(struct dpu_kms *dpu_kms);
@@ -1309,20 +1168,27 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 
 	pr_info("dpu hardware revision:0x%x\n", core_rev);
 
-	/* GARNET-DBG: raw ctl0/intf1 state before we touch anything */
-	pr_err("GARNET-DBG init-pre: intf1 en=%x frame=%u | ctl0 swreset=%x override=%x start=%x top=%08x\n",
-	       readl_relaxed(dpu_kms->mmio + 0x35000 + 0x000),
-	       readl_relaxed(dpu_kms->mmio + 0x35000 + 0x0ac),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x030),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x060),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x01c),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x014));
-
 	dpu_kms->catalog = of_device_get_match_data(dev->dev);
 	if (!dpu_kms->catalog) {
 		DPU_ERROR("device config not known!\n");
 		rc = -EINVAL;
 		goto err_pm_put;
+	}
+
+	/* Drain firmware scanout before switching away from its IOVA domain. */
+	if (of_machine_is_compatible("xiaomi,garnet") &&
+	    of_property_present(dev->dev->parent->of_node, "memory-region") &&
+	    of_device_is_compatible(dev->dev->of_node, "qcom,sm7435-dpu")) {
+		void __iomem *intf = dpu_kms->mmio + 0x35000;
+		u32 status;
+
+		writel(0, intf);
+		rc = readl_poll_timeout(intf + 0x26c, status, !(status & BIT(0)),
+					100, 50000);
+		if (rc) {
+			DPU_ERROR("PA INTF1 did not stop: %x\n", status);
+			goto err_pm_put;
+		}
 	}
 
 	/*
@@ -1384,7 +1250,6 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		max_core_clk_rate = DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE;
 	}
 
-	pr_info("GARNET-DBG: dpu core clk %lu Hz\n", max_core_clk_rate);
 	rc = dpu_core_perf_init(&dpu_kms->perf, dpu_kms->catalog->perf, max_core_clk_rate);
 	if (rc) {
 		DPU_ERROR("failed to init perf %d\n", rc);
@@ -1419,8 +1284,6 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 	/* Disable vblank irqs aggressively for power-saving */
 	dev->vblank_disable_immediate = true;
 
-	dpu_kms_quiesce_boot_pipes(dpu_kms);
-
 	/*
 	 * _dpu_kms_drm_obj_init should create the DRM related objects
 	 * i.e. CRTCs, planes, encoders, connectors and so forth
@@ -1431,48 +1294,6 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		goto err_pm_put;
 	}
 
-	/* GARNET-DBG: raw ctl0/intf1 state after full hw init */
-	pr_err("GARNET-DBG init-post: intf1 en=%x frame=%u | ctl0 swreset=%x override=%x start=%x top=%08x\n",
-	       readl_relaxed(dpu_kms->mmio + 0x35000 + 0x000),
-	       readl_relaxed(dpu_kms->mmio + 0x35000 + 0x0ac),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x030),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x060),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x01c),
-	       readl_relaxed(dpu_kms->mmio + 0x15000 + 0x014));
-
-	/*
-	 * GARNET-DBG: drop the VBIF error stickies the PBL/XBL display setup
-	 * left behind.  The bootloader splash pipe fetched from 0xb8000000 at a
-	 * point where the display SMMU had no mapping, so those xins carry a
-	 * stale source error (see the "Unhandled context fault" lines at
-	 * ~0.17s).  Clearing them here makes every later
-	 * "GARNET-DBG VBIF: pnd/src" line mean that *our* fetch errored, which
-	 * is what decides whether the DMA0 flush ack is missing because the
-	 * pipe's memory path is broken.
-	 */
-	dpu_vbif_clear_errors(dpu_kms);
-
-	if (readl_relaxed(dpu_kms->mmio + 0x15000 + 0x030) & 0x1) {
-		u32 v;
-		int i;
-
-		pr_err("GARNET-DBG: ctl0 already stuck in reset at hw_init, override pulse\n");
-		writel_relaxed(0x1, dpu_kms->mmio + 0x15000 + 0x060);
-		usleep_range(2000, 2500);
-		writel_relaxed(0x0, dpu_kms->mmio + 0x15000 + 0x060);
-
-		v = 1;
-		for (i = 0; i < 2000; i++) {
-			v = readl_relaxed(dpu_kms->mmio + 0x15000 + 0x030) & 0x1;
-			if (!v)
-				break;
-			usleep_range(50, 100);
-		}
-		pr_err("GARNET-DBG: ctl0 after hw_init override swreset=%x (waited %d us)\n",
-		       v, i * 50);
-	}
-
-	dpu_kms_map_null_page(dpu_kms);
 	dpu_vbif_init_memtypes(dpu_kms);
 
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
@@ -1502,8 +1323,6 @@ static int dpu_kms_init(struct drm_device *ddev)
 		dev_pm_opp_put(opp);
 
 	dev_pm_opp_set_rate(dev, max_freq);
-	pr_err("GARNET-DBG: mdp core opp requested=%lu actual=%lu\n",
-	       max_freq, dpu_kms_get_clk_rate(dpu_kms, "core"));
 
 	ret = msm_kms_init(&dpu_kms->base, &kms_funcs);
 	if (ret) {

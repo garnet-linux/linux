@@ -932,6 +932,24 @@ static struct iommu_domain *arm_smmu_domain_alloc_paging(struct device *dev)
 	spin_lock_init(&smmu_domain->cb_lock);
 	smmu_domain->domain.pgsize_bitmap = smmu->pgsize_bitmap;
 
+	/* Firmware is scanning out while the core installs the direct map. */
+	if (of_machine_is_compatible("xiaomi,garnet") &&
+	    of_property_present(dev->of_node, "memory-region") &&
+	    (of_device_is_compatible(dev->of_node, "simple-framebuffer") ||
+	     of_device_is_compatible(dev->of_node, "qcom,sm7435-mdss"))) {
+		int ret = arm_smmu_rpm_get(smmu);
+
+		if (ret >= 0) {
+			ret = arm_smmu_init_domain_context(smmu_domain, smmu, dev);
+			arm_smmu_rpm_put(smmu);
+		}
+		if (ret < 0) {
+			arm_smmu_destroy_domain_context(smmu_domain);
+			kfree(smmu_domain);
+			return ERR_PTR(ret);
+		}
+	}
+
 	return &smmu_domain->domain;
 }
 

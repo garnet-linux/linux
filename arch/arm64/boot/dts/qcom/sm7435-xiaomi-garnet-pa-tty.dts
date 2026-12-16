@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Keep firmware scanout alive for the simpledrm console. */
+#include "sm7435-xiaomi-garnet-pa.dts"
+
+&mdss {
+	status = "disabled";
+};
+
+&mdss_dsi0 {
+	panel@0 {
+		status = "disabled";
+	};
+};
+
+&{/chosen/framebuffer@b8000000} {
+	power-domains = <&dispcc MDSS_GDSC>;
+	clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+		 <&dispcc DISP_CC_MDSS_AHB_CLK>,
+		 <&dispcc DISP_CC_MDSS_MDP_CLK>,
+		 <&dispcc DISP_CC_MDSS_MDP_LUT_CLK>,
+		 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
+		 <&dispcc DISP_CC_MDSS_ESC0_CLK>,
+		 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
+		 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
+		 <&dispcc DISP_CC_MDSS_PCLK0_CLK>;
+	iommus = <&apps_smmu 0x800 0x402>;
+	memory-region = <&{/reserved-memory/splash@b8000000}>;
+};
+
+&{/reserved-memory/splash@b8000000} {
+	iommu-addresses = <&{/chosen/framebuffer@b8000000} 0x0 0xb8000000 0x0 0x2b00000>;
+};
+
+&panel_vddio {
+	regulator-always-on;
+};
+
+&pm6150l_l4 {
+	regulator-always-on;
+};
+
+&pm8350b_l1 {
+	regulator-always-on;
+};

@@ -31,8 +31,19 @@ struct nt37706_panel {
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data supplies[3];
+	bool n16_pa;
 	bool prepared;
+	bool boot_reuse_tried;
+	bool id_read;
 };
+
+/*
+ * On the first prepare only, keep the N16 PA panel as the bootloader left it
+ * (no reset, no init) if its supplies are on and reset is released.
+ */
+static bool pa_reuse_boot;
+module_param(pa_reuse_boot, bool, 0444);
+MODULE_PARM_DESC(pa_reuse_boot, "Reuse the boot-initialised N16 PA panel on first prepare ");
 
 static const struct regulator_bulk_data nt37706_supplies[] = {
 	{ .supply = "vddio" },
@@ -84,6 +95,8 @@ static void nt37706_long_write(struct mipi_dsi_multi_context *ctx,
 		nt37706_long_write(ctx, d, ARRAY_SIZE(d));		\
 	} while (0)
 
+#include "panel-xiaomi-n16-pa.h"
+
 #define NT37706_SWITCH_PAGE	0xf0
 
 #define nt37706_switch_page(dsi_ctx, page) \
@@ -92,12 +105,84 @@ static void nt37706_long_write(struct mipi_dsi_multi_context *ctx,
 
 static void nt37706_reset(struct nt37706_panel *ctx)
 {
+	unsigned int high = ctx->n16_pa ? 20000 : 11000;
+	unsigned int low = ctx->n16_pa ? 5000 : 1000;
+
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	usleep_range(11000, 12000);
+	usleep_range(high, high + 1000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(1000, 2000);
+	usleep_range(low, low + 1000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	usleep_range(11000, 12000);
+	usleep_range(high, high + 1000);
+}
+
+static bool n16_pa_read_id(struct mipi_dsi_device *dsi)
+{
+	unsigned long flags = dsi->mode_flags;
+	u8 id[3];
+	int i;
+
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	for (i = 0; i < ARRAY_SIZE(id); i++)
+		if (mipi_dsi_dcs_read(dsi, 0xda + i, &id[i], 1) != 1)
+			break;
+	dsi->mode_flags = flags;
+	if (i == ARRAY_SIZE(id)) {
+		dev_info(&dsi->dev, "PA DCS ID: %3ph\n", id);
+		return true;
+	}
+	dev_warn(&dsi->dev, "PA DCS ID unavailable at %#x\n", 0xda + i);
+	return false;
+}
+
+static void n16_pa_read_status(struct mipi_dsi_device *dsi, const char *stage)
+{
+	unsigned long flags = dsi->mode_flags;
+	u8 power = 0, dbv[2] = {};
+	ssize_t ret;
+
+	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_read(dsi, MIPI_DCS_GET_POWER_MODE, &power, 1);
+	if (ret == 1) {
+		dev_info(&dsi->dev, "PA %s: power mode=%#02x\n", stage, power);
+		ret = mipi_dsi_dcs_read(dsi, MIPI_DCS_GET_DISPLAY_BRIGHTNESS,
+					dbv, sizeof(dbv));
+		if (ret == sizeof(dbv))
+			dev_info(&dsi->dev, "PA %s: DBV=%02x%02x\n", stage, dbv[0], dbv[1]);
+		else
+			dev_warn(&dsi->dev, "PA %s: DBV read returned %zd\n", stage, ret);
+	} else {
+		dev_warn(&dsi->dev, "PA %s: power read returned %zd\n", stage, ret);
+	}
+	dsi->mode_flags = flags;
+}
+
+/* Must run before nt37706_power_on() so the supply state is the boot state. */
+static bool n16_pa_boot_state_ok(struct nt37706_panel *ctx)
+{
+	struct device *dev = &ctx->dsi->dev;
+	int i, val;
+
+	if (!ctx->n16_pa || !pa_reuse_boot || ctx->boot_reuse_tried)
+		return false;
+	ctx->boot_reuse_tried = true;
+
+	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+		val = regulator_is_enabled(ctx->supplies[i].consumer);
+		/* <0 (e.g. -EINVAL): state unknown, not off. */
+		if (!val)
+			goto fallback;
+	}
+
+	val = gpiod_get_value_cansleep(ctx->reset_gpio);
+	if (val)
+		goto fallback;
+
+	return true;
+
+fallback:
+	dev_info(dev, "boot panel state not reusable, reinitializing\n");
+	return false;
 }
 
 static int nt37706_on(struct nt37706_panel *ctx)
@@ -107,6 +192,21 @@ static int nt37706_on(struct nt37706_panel *ctx)
 	struct drm_dsc_picture_parameter_set pps;
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	if (ctx->n16_pa) {
+		n16_pa_on(&dsi_ctx);
+		/*
+		 * Android marks this panel config-by-manufacture-cmd, but after a
+		 * reset its DSC decoder still needs the standard PPS, as sent by
+		 * the bootloader. Without it the picture is moving noise.
+		 */
+		drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+		mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+		if (!dsi_ctx.accum_err)
+			n16_pa_read_status(dsi, "after init");
+		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		return dsi_ctx.accum_err;
+	}
 
 	nt37706_switch_page(&dsi_ctx, 0x00);
 	nt37706_write_seq(&dsi_ctx, 0x6f, 0x03);
@@ -356,27 +456,6 @@ static int nt37706_on(struct nt37706_panel *ctx)
 	mipi_dsi_msleep(&dsi_ctx, 28);
 
 	/*
-	 * GARNET diag: does the panel answer at all?  Standard DCS reads
-	 * (LP + BTA): 0x0a power mode (0x9c = sleep out + display on),
-	 * 0x0c pixel format, 0x0d display mode, 0xda/0xdb/0xdc ID bytes.
-	 * A timeout/error here means the panel is not responding (power,
-	 * reset or link problem); sane values mean the panel side is alive.
-	 */
-	if (!dsi_ctx.accum_err) {
-		static const u8 regs[] = { 0x0a, 0x0c, 0x0d, 0xda, 0xdb, 0xdc };
-		unsigned int i;
-
-		for (i = 0; i < ARRAY_SIZE(regs); i++) {
-			u8 v = 0xee;
-			ssize_t r = mipi_dsi_dcs_read(dsi, regs[i], &v, 1);
-
-			dev_info(&dsi->dev,
-				 "GARNET-DBG panel readback reg 0x%02x: ret=%zd val=0x%02x\n",
-				 regs[i], r, v);
-		}
-	}
-
-	/*
 	 * Match downstream dsi_display_enable(): the panel's DCS_CMD_SET_ON
 	 * sequence runs first, then the DSC PPS is sent, and only after that
 	 * does the display enable the video engine.  Sending PPS before the
@@ -399,9 +478,15 @@ static int nt37706_off(struct nt37706_panel *ctx)
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x28, 0x00);
-	mipi_dsi_msleep(&dsi_ctx, 20);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x10, 0x00);
+	if (ctx->n16_pa) {
+		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+		mipi_dsi_msleep(&dsi_ctx, 21);
+		mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	} else {
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x28, 0x00);
+		mipi_dsi_msleep(&dsi_ctx, 20);
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x10, 0x00);
+	}
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -409,38 +494,61 @@ static int nt37706_off(struct nt37706_panel *ctx)
 	return dsi_ctx.accum_err;
 }
 
+static int nt37706_power_on(struct nt37706_panel *ctx)
+{
+	int i, ret;
+
+	if (!ctx->n16_pa)
+		return regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+
+	/* PA requires sequential VDDIO, VCI and VDDD ramp delays. */
+	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+		ret = regulator_enable(ctx->supplies[i].consumer);
+		if (ret) {
+			while (i--)
+				regulator_disable(ctx->supplies[i].consumer);
+			return ret;
+		}
+		if (i < 2)
+			usleep_range(1000, 2000);
+	}
+	msleep(20);
+	return 0;
+}
+
+static void nt37706_power_off(struct nt37706_panel *ctx)
+{
+	if (!ctx->n16_pa) {
+		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		return;
+	}
+
+	usleep_range(2000, 3000);
+	regulator_disable(ctx->supplies[2].consumer);
+	usleep_range(1000, 2000);
+	regulator_disable(ctx->supplies[1].consumer);
+	usleep_range(1000, 2000);
+	regulator_disable(ctx->supplies[0].consumer);
+}
+
 static int nt37706_prepare(struct drm_panel *panel)
 {
 	struct nt37706_panel *ctx = to_nt37706_panel(panel);
+	bool reuse = n16_pa_boot_state_ok(ctx);
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	ret = nt37706_power_on(ctx);
 	if (ret)
 		return ret;
 
-	usleep_range(10000, 11000);
-
-	/*
-	 * GARNET diag: read the panel BEFORE we touch its reset, i.e. while it
-	 * is still in the state UEFI left it (powered, initialised, lit).  If
-	 * even this fails the DSI host read path is the problem, not the panel.
-	 */
-	{
-		struct mipi_dsi_device *dsi = ctx->dsi;
-		static const u8 regs[] = { 0x0a, 0x0d, 0xda, 0xdb, 0xdc };
-		unsigned int i;
-
-		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-		for (i = 0; i < ARRAY_SIZE(regs); i++) {
-			u8 v = 0xee;
-			ssize_t r = mipi_dsi_dcs_read(dsi, regs[i], &v, 1);
-
-			dev_info(&dsi->dev,
-				 "GARNET-DBG PRE-RESET readback reg 0x%02x: ret=%zd val=0x%02x\n",
-				 regs[i], r, v);
-		}
-		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (reuse) {
+		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+		dev_info(&ctx->dsi->dev, "pa_reuse_boot: deferring DCS until video\n");
+		goto on;
 	}
+
+	if (!ctx->n16_pa)
+		usleep_range(10000, 11000);
 
 	nt37706_reset(ctx);
 
@@ -448,10 +556,11 @@ static int nt37706_prepare(struct drm_panel *panel)
 	if (ret < 0) {
 		dev_err(&ctx->dsi->dev, "Failed to initialize panel: %d\n", ret);
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		nt37706_power_off(ctx);
 		return ret;
 	}
 
+on:
 	ctx->prepared = true;
 
 	dev_info(&ctx->dsi->dev,
@@ -476,7 +585,7 @@ static int nt37706_unprepare(struct drm_panel *panel)
 		dev_err(&ctx->dsi->dev, "Failed to power off panel: %d\n", ret);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	nt37706_power_off(ctx);
 
 	return 0;
 }
@@ -496,10 +605,26 @@ static const struct drm_display_mode nt37706_mode = {
 	.type = DRM_MODE_TYPE_DRIVER,
 };
 
+static const struct drm_display_mode n16_pa_mode = {
+	.clock = 1370 * 5504 * 60 / 1000,
+	.hdisplay = 1220,
+	.hsync_start = 1220 + 118,
+	.hsync_end = 1220 + 118 + 16,
+	.htotal = 1370,
+	.vdisplay = 2712,
+	.vsync_start = 2712 + 2776,
+	.vsync_end = 2712 + 2776 + 4,
+	.vtotal = 5504,
+	.width_mm = 70,
+	.height_mm = 154,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
 static int nt37706_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &nt37706_mode);
+	return drm_connector_helper_get_modes_fixed(connector,
+			to_nt37706_panel(panel)->n16_pa ? &n16_pa_mode : &nt37706_mode);
 }
 
 static int nt37706_enable(struct drm_panel *panel)
@@ -551,6 +676,11 @@ static int nt37706_bl_update_status(struct backlight_device *bl)
 	 */
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+	if (ctx->n16_pa && !ret && brightness) {
+		n16_pa_read_status(dsi, "after brightness");
+		if (pa_reuse_boot && !ctx->id_read)
+			ctx->id_read = n16_pa_read_id(ctx->dsi);
+	}
 	dsi->mode_flags = old_flags;
 
 	return ret;
@@ -601,13 +731,16 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset GPIO\n");
 
+	ctx->n16_pa = of_device_is_compatible(dev->of_node, "xiaomi,garnet-n16-pa");
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
-	dsi->format = MIPI_DSI_FMT_RGB101010;
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			  MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT;
+	dsi->format = ctx->n16_pa ? MIPI_DSI_FMT_RGB888 : MIPI_DSI_FMT_RGB101010;
+	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_LPM |
+			  MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT;
+	dsi->mode_flags |= ctx->n16_pa ? MIPI_DSI_CLOCK_NON_CONTINUOUS :
+					MIPI_DSI_MODE_VIDEO_BURST;
 
 	/* This panel only supports DSC; unconditionally enable it. */
 	ctx->dsc.dsc_version_major = 1;
@@ -650,6 +783,7 @@ static void nt37706_remove(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id nt37706_of_match[] = {
+	{ .compatible = "xiaomi,garnet-n16-pa" },
 	{ .compatible = "novatek,nt37706" },
 	{ }
 };
