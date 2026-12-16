@@ -948,6 +948,7 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct msm_drm_private *priv;
 	unsigned long flags;
 	struct dpu_crtc_state *cstate;
+	struct drm_encoder *encoder;
 
 	if (!crtc->state->enable) {
 		DRM_DEBUG_ATOMIC("crtc%d -> enable %d, skip atomic_flush\n",
@@ -983,6 +984,12 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 
 	/* update performance setting before crtc kickoff */
 	dpu_core_perf_crtc_update(crtc, 1);
+
+	if (cstate->seamless_vfp) {
+		drm_for_each_encoder_mask(encoder, crtc->dev,
+					  crtc->state->encoder_mask)
+			dpu_encoder_seamless_vfp(encoder, &crtc->state->adjusted_mode);
+	}
 
 	/*
 	 * Final plane updates: Give each plane a chance to complete all
@@ -1105,9 +1112,25 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 		}
 	}
 
+	/*
+	 * Count the frame before kickoff: a vblank right after the flush can
+	 * deliver frame-done before this function returns. Counting it later
+	 * lets the event worker drop that frame-done and leaves frame_pending
+	 * stuck at 1 until the next disable times out.
+	 */
+	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
+		/* acquire bandwidth and other resources */
+		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
+	} else
+		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
+
+	reinit_completion(&dpu_crtc->frame_done_comp);
+
 	if (drm_crtc_in_clone_mode(crtc->state)) {
-		if (dpu_crtc_kickoff_clone_mode(crtc))
+		if (dpu_crtc_kickoff_clone_mode(crtc)) {
+			atomic_dec(&dpu_crtc->frame_pending);
 			goto end;
+		}
 	} else {
 		/*
 		 * Encoder will flush/start now, unless it has a tx pending.
@@ -1121,20 +1144,13 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 
 		drm_for_each_encoder_mask(encoder, crtc->dev,
 				crtc->state->encoder_mask) {
-			dpu_encoder_kickoff(encoder);
+			/* Arm before kickoff: frame-done can beat the return. */
 			dpu_encoder_start_frame_done_timer(encoder);
+			dpu_encoder_kickoff(encoder);
 		}
 	}
 
-	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
-		/* acquire bandwidth and other resources */
-		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
-	} else
-		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
-
 	dpu_crtc->play_count++;
-
-	reinit_completion(&dpu_crtc->frame_done_comp);
 
 end:
 	DPU_ATRACE_END("crtc_commit");
@@ -1169,6 +1185,7 @@ static struct drm_crtc_state *dpu_crtc_duplicate_state(struct drm_crtc *crtc)
 
 	/* duplicate base helper */
 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
+	cstate->seamless_vfp = false;
 
 	return &cstate->base;
 }
@@ -1487,6 +1504,44 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
 	cstate->num_mixers = num_lm;
 
 	return 0;
+}
+
+/**
+ * dpu_crtc_check_seamless_vfp - turn a VFP-only mode change into a fastset
+ * @old_crtc_state:	Previous CRTC state
+ * @new_crtc_state:	CRTC state after drm_atomic_helper_check_modeset()
+ *
+ * Runs before the CRTC atomic_check, so resources stay assigned. Every
+ * other reason for a modeset (see dpu_crtc_check_mode_changed()) keeps it.
+ */
+void dpu_crtc_check_seamless_vfp(struct drm_crtc_state *old_crtc_state,
+				 struct drm_crtc_state *new_crtc_state)
+{
+	struct dpu_crtc_state *cstate = to_dpu_crtc_state(new_crtc_state);
+	struct drm_crtc *crtc = new_crtc_state->crtc;
+	struct drm_encoder *drm_enc;
+
+	cstate->seamless_vfp = false;
+
+	if (!new_crtc_state->mode_changed || new_crtc_state->active_changed ||
+	    new_crtc_state->connectors_changed ||
+	    !old_crtc_state->active || !new_crtc_state->active ||
+	    old_crtc_state->encoder_mask != new_crtc_state->encoder_mask ||
+	    drm_crtc_in_clone_mode(old_crtc_state) ||
+	    drm_crtc_in_clone_mode(new_crtc_state) ||
+	    !old_crtc_state->ctm != !new_crtc_state->ctm)
+		return;
+
+	drm_for_each_encoder_mask(drm_enc, crtc->dev, new_crtc_state->encoder_mask) {
+		if (dpu_encoder_needs_modeset(drm_enc, new_crtc_state->state) ||
+		    !dpu_encoder_seamless_vfp_ok(drm_enc, &old_crtc_state->adjusted_mode,
+						 &new_crtc_state->adjusted_mode))
+			return;
+	}
+
+	DRM_DEBUG_ATOMIC("crtc%d: seamless VFP switch\n", crtc->base.id);
+	new_crtc_state->mode_changed = false;
+	cstate->seamless_vfp = true;
 }
 
 /**

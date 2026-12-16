@@ -126,6 +126,7 @@ enum dpu_enc_rc_states {
  * @base:		drm_encoder base class for registration with DRM
  * @enc_spinlock:	Virtual-Encoder-Wide Spin Lock for IRQ purposes
  * @enabled:		True if the encoder is active, protected by enc_lock
+ * @vfp_failed: Retry a failed live timing update with a full modeset.
  * @commit_done_timedout: True if there has been a timeout on commit after
  *			enabling the encoder.
  * @num_phys_encs:	Actual number of physical encoders contained.
@@ -177,6 +178,7 @@ struct dpu_encoder_virt {
 
 	bool enabled;
 	bool commit_done_timedout;
+	bool vfp_failed;
 
 	unsigned int num_phys_encs;
 	struct dpu_encoder_phys *phys_encs[MAX_PHYS_ENCODERS_PER_VIRTUAL];
@@ -724,6 +726,47 @@ void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
 	}
 }
 
+/* Single video mode DSI interface whose panel allows VFP-only switches. */
+bool dpu_encoder_seamless_vfp_ok(struct drm_encoder *drm_enc,
+				 const struct drm_display_mode *old_mode,
+				 const struct drm_display_mode *new_mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct msm_display_info *disp_info = &dpu_enc->disp_info;
+
+	if (READ_ONCE(dpu_enc->vfp_failed) ||
+	    disp_info->intf_type != INTF_DSI || disp_info->is_cmd_mode ||
+	    dpu_enc->num_phys_encs != 1 ||
+	    dpu_enc->phys_encs[0]->split_role != ENC_ROLE_SOLO ||
+	    !dpu_enc->phys_encs[0]->ops.update_timing)
+		return false;
+
+	return msm_dsi_seamless_vfp_ok(priv->kms->dsi[disp_info->h_tile_instance[0]],
+				       old_mode, new_mode);
+}
+
+/* Called from CRTC atomic_flush: panel + DSI now, INTF at the next flush. */
+void dpu_encoder_seamless_vfp(struct drm_encoder *drm_enc,
+			      const struct drm_display_mode *mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct dpu_encoder_phys *phys = dpu_enc->phys_encs[0];
+	int ret;
+
+	ret = msm_dsi_seamless_vfp(priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[0]],
+				   mode);
+	if (ret) {
+		DPU_ERROR_ENC(dpu_enc, "seamless VFP switch: %d\n", ret);
+		/* DSI kept its old V_TOTAL. Keep INTF in sync until recovery. */
+		WRITE_ONCE(dpu_enc->vfp_failed, true);
+		return;
+	}
+
+	phys->ops.update_timing(phys, mode);
+}
+
 bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_commit *state)
 {
 	struct drm_connector *connector;
@@ -733,6 +776,9 @@ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_co
 
 	if (!drm_enc || !state)
 		return false;
+
+	if (state->allow_modeset && READ_ONCE(dpu_enc->vfp_failed))
+		return true;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state, drm_enc);
 	if (!connector)
@@ -1357,6 +1403,7 @@ static void dpu_encoder_virt_atomic_enable(struct drm_encoder *drm_enc,
 	mutex_lock(&dpu_enc->enc_lock);
 
 	dpu_enc->commit_done_timedout = false;
+	WRITE_ONCE(dpu_enc->vfp_failed, false);
 
 	dpu_enc->connector = drm_atomic_get_new_connector_for_encoder(state, drm_enc);
 
