@@ -1,10 +1,9 @@
 # Xiaomi Garnet (Redmi Note 13 Pro 5G / POCO X6 5G)
 
-Display: U-Boot exposes the bootloader splash as a UEFI GOP framebuffer.
-With an EFI stub boot, simpledrm shows the console on it, then msm takes
-over the panel the bootloader initialised (N16 PA,
-`qcom,mdss_dsi_n16_36_0d_0a_dsc_vid`). One DTB, no display-specific kernel
-arguments.
+The firmware splash stays visible until MSM takes over the N16 PA panel
+and provides the first console. EFI/GOP and booti use the same DTB.
+The native mode is 1220×2712 at 60 Hz (preferred), 90 Hz or 120 Hz.
+Configure scaling in each desktop environment or compositor.
 
 ## Build
 
@@ -75,7 +74,6 @@ In the U-Boot menu (Volume Down opens it) choose `Boot`
 
 ```
 efi: EFI v2.11 by Das U-Boot
-[drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
 panel-novatek-nt37706 ae94000.dsi.0: pa_reuse_boot: deferring DCS until video
 msm_dpu ae01000.display-controller: [drm] fb0: msm-kmsdrmfb frame buffer device
 panel-novatek-nt37706 ae94000.dsi.0: PA after brightness: power mode=0x9c
@@ -86,9 +84,8 @@ panel-novatek-nt37706 ae94000.dsi.0: PA after brightness: power mode=0x9c
 expected. `power mode=0xc` means the panel stayed in sleep: send the whole
 `dmesg`.
 
-Booting the same DTB with `booti` (extlinux) also works, but without
-the simpledrm console before msm: the screen keeps the splash until msm
-takes over.
+The EFI line is absent with `booti`. Neither path should register simpledrm
+or efifb. Check 60 → 90 → 120 → 60 Hz, including after display power cycling.
 
 `panel_novatek_nt37706.pa_reuse_boot=0` forces a full panel init on the
 first prepare (debug only; it leaves the screen black on this device).
