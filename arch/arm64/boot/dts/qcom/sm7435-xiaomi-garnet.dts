@@ -2,8 +2,8 @@
 /*
  * Xiaomi Redmi Note 13 Pro 5G / POCO X6 5G (garnet)
  *
- * Display: simpledrm on the bootloader splash, then native MSM DPU/DSI
- * takes over the boot-initialised N16 PA panel.
+ * Display: simpledrm on the UEFI GOP framebuffer (EFI stub boot), then
+ * native MSM DPU/DSI takes over the boot-initialised N16 PA panel.
  * Also brings up the embedded UFS device and the dwc3 controller in
  * dual-role (OTG) mode, high-speed only (the SS/QMP PHY is not initialised
  * by Linux yet).  The USB Type-C role and VBUS are handled by the charger
@@ -24,21 +24,11 @@
 	model = "Xiaomi Redmi Note 13 Pro 5G";
 	compatible = "xiaomi,garnet", "qcom,sm7435";
 
-	chosen {
-		/* Kernel cmdline comes from the bootloader entry (systemd-boot) */
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
-		framebuffer@b8000000 {
-			compatible = "simple-framebuffer";
-			reg = <0x0 0xb8000000 0x0 (1220 * 2712 * 4)>;
-			width = <1220>;
-			height = <2712>;
-			stride = <(1220 * 4)>;
-			format = "a8r8g8b8";
-		};
-	};
+	/*
+	 * No /chosen simple-framebuffer: it would disable sysfb, and the
+	 * firmware framebuffer comes from the UEFI GOP (U-Boot bootefi).
+	 * The splash stays reserved for the native DPU handoff.
+	 */
 
 	reserved-memory {
 		splash@b8000000 {
