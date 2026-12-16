@@ -18,6 +18,8 @@
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -27,6 +29,7 @@
 
 struct nt37706_panel {
 	struct drm_panel panel;
+	struct drm_connector *connector;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
@@ -34,6 +37,7 @@ struct nt37706_panel {
 	bool n16_pa;
 	bool prepared;
 	bool boot_reuse_tried;
+	u8 boot_gamma;
 	bool id_read;
 };
 
@@ -96,6 +100,29 @@ static void nt37706_long_write(struct mipi_dsi_multi_context *ctx,
 	} while (0)
 
 #include "panel-xiaomi-n16-pa.h"
+
+/* Android cmds@60/90/120 differ only in the 0x6c parameter. */
+static u8 n16_pa_mode_gamma(const struct drm_display_mode *mode)
+{
+	switch (drm_mode_vrefresh(mode)) {
+	case 120:
+		return 2;
+	case 90:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static u8 n16_pa_gamma(struct nt37706_panel *ctx)
+{
+	struct drm_connector *connector = ctx->connector;
+
+	if (!connector || !connector->state || !connector->state->crtc)
+		return 0;
+
+	return n16_pa_mode_gamma(&connector->state->crtc->state->mode);
+}
 
 #define NT37706_SWITCH_PAGE	0xf0
 
@@ -194,7 +221,7 @@ static int nt37706_on(struct nt37706_panel *ctx)
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	if (ctx->n16_pa) {
-		n16_pa_on(&dsi_ctx);
+		n16_pa_on(&dsi_ctx, n16_pa_gamma(ctx));
 		/*
 		 * Android marks this panel config-by-manufacture-cmd, but after a
 		 * reset its DSC decoder still needs the standard PPS, as sent by
@@ -542,6 +569,7 @@ static int nt37706_prepare(struct drm_panel *panel)
 		return ret;
 
 	if (reuse) {
+		ctx->boot_gamma = n16_pa_gamma(ctx);
 		ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 		dev_info(&ctx->dsi->dev, "pa_reuse_boot: deferring DCS until video\n");
 		goto on;
@@ -579,6 +607,7 @@ static int nt37706_unprepare(struct drm_panel *panel)
 	int ret;
 
 	ctx->prepared = false;
+	ctx->boot_gamma = 0;
 
 	ret = nt37706_off(ctx);
 	if (ret < 0)
@@ -623,18 +652,57 @@ static const struct drm_display_mode n16_pa_mode = {
 static int nt37706_get_modes(struct drm_panel *panel,
 			     struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector,
-			to_nt37706_panel(panel)->n16_pa ? &n16_pa_mode : &nt37706_mode);
+	static const unsigned int rates[] = { 90, 120 };
+	struct nt37706_panel *ctx = to_nt37706_panel(panel);
+	struct drm_display_mode *mode;
+	int count;
+
+	if (!ctx->n16_pa)
+		return drm_connector_helper_get_modes_fixed(connector, &nt37706_mode);
+
+	ctx->connector = connector;
+	count = drm_connector_helper_get_modes_fixed(connector, &n16_pa_mode);
+	if (!count)
+		return 0;
+
+	/* Fixed link clock; vary only VFP, keeping VSA/VBP at 4/12. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(rates); i++) {
+		mode = drm_mode_duplicate(connector->dev, &n16_pa_mode);
+		if (!mode)
+			break;
+
+		mode->vtotal = DIV_ROUND_CLOSEST(n16_pa_mode.vtotal * 60, rates[i]);
+		mode->vsync_end = mode->vtotal - 12;
+		mode->vsync_start = mode->vsync_end - 4;
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+		count++;
+	}
+
+	return count;
 }
 
 static int nt37706_enable(struct drm_panel *panel)
 {
+	struct nt37706_panel *ctx = to_nt37706_panel(panel);
+	ssize_t ret;
+
 	/*
 	 * drm_panel_enable() turns the backlight on right after this hook.
 	 * The vendor DT has qcom,bl-update-flag = "delay_until_first_frame":
 	 * let a few video frames go out before the first brightness write.
 	 */
 	msleep(50);
+
+	/* Only a non-default first modeset skips the matching cold init.
+	 * Reuse leaves LPM cleared for the vendor HS gamma short write.
+	 */
+	if (ctx->boot_gamma) {
+		ret = mipi_dsi_dcs_write(ctx->dsi, 0x6c, &ctx->boot_gamma, 1);
+		if (ret < 0)
+			return ret;
+		ctx->boot_gamma = 0;
+	}
 
 	return 0;
 }
@@ -644,6 +712,27 @@ static const struct drm_panel_funcs nt37706_panel_funcs = {
 	.enable = nt37706_enable,
 	.unprepare = nt37706_unprepare,
 	.get_modes = nt37706_get_modes,
+};
+
+/* Vendor dfps: VFP-only switch plus the HS gamma write, sent before flush. */
+static int n16_pa_seamless_mode_set(struct drm_panel *panel,
+				    const struct drm_display_mode *mode)
+{
+	struct nt37706_panel *ctx = to_nt37706_panel(panel);
+	u8 gamma = n16_pa_mode_gamma(mode);
+	ssize_t ret;
+
+	ret = mipi_dsi_dcs_write(ctx->dsi, 0x6c, &gamma, 1);
+
+	return ret < 0 ? ret : 0;
+}
+
+static const struct drm_panel_funcs n16_pa_panel_funcs = {
+	.prepare = nt37706_prepare,
+	.enable = nt37706_enable,
+	.unprepare = nt37706_unprepare,
+	.get_modes = nt37706_get_modes,
+	.seamless_mode_set = n16_pa_seamless_mode_set,
 };
 
 static int nt37706_bl_update_status(struct backlight_device *bl)
@@ -709,8 +798,10 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 	struct nt37706_panel *ctx;
 	int ret;
 
+	bool n16_pa = of_device_is_compatible(dev->of_node, "xiaomi,garnet-n16-pa");
+
 	ctx = devm_drm_panel_alloc(dev, struct nt37706_panel, panel,
-				   &nt37706_panel_funcs,
+				   n16_pa ? &n16_pa_panel_funcs : &nt37706_panel_funcs,
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
@@ -731,7 +822,7 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset GPIO\n");
 
-	ctx->n16_pa = of_device_is_compatible(dev->of_node, "xiaomi,garnet-n16-pa");
+	ctx->n16_pa = n16_pa;
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 

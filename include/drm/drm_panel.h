@@ -143,6 +143,18 @@ struct drm_panel_funcs {
 			   struct display_timing *timings);
 
 	/**
+	 * @seamless_mode_set:
+	 *
+	 * Called while video runs, before the host switches to @mode, which
+	 * differs from the current mode only in its vertical front porch.
+	 * Implementing it declares that such switches need no modeset.
+	 *
+	 * This function is optional.
+	 */
+	int (*seamless_mode_set)(struct drm_panel *panel,
+				 const struct drm_display_mode *mode);
+
+	/**
 	 * @debugfs_init:
 	 *
 	 * Allows panels to create panels-specific debugfs files.
@@ -343,6 +355,19 @@ void drm_panel_enable(struct drm_panel *panel);
 void drm_panel_disable(struct drm_panel *panel);
 
 int drm_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector);
+
+static inline bool drm_panel_has_seamless_mode_set(struct drm_panel *panel)
+{
+	return panel && panel->funcs && panel->funcs->seamless_mode_set;
+}
+
+static inline int drm_panel_seamless_mode_set(struct drm_panel *panel,
+					      const struct drm_display_mode *mode)
+{
+	if (!drm_panel_has_seamless_mode_set(panel))
+		return -EOPNOTSUPP;
+	return panel->funcs->seamless_mode_set(panel, mode);
+}
 
 #if defined(CONFIG_OF) && IS_ENABLED(CONFIG_DRM_PANEL)
 struct drm_panel *of_drm_find_panel(const struct device_node *np);

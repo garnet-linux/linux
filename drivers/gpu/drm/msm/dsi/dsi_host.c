@@ -2744,6 +2744,28 @@ unlock_ret:
 	return 0;
 }
 
+/*
+ * Live video mode VFP switch: with VBP and VSW unchanged only V_TOTAL
+ * differs (ACTIVE_V and VSYNC are relative to the frame start). Copy the
+ * mode in place: DCS transfers may read msm_host->mode concurrently.
+ */
+int msm_dsi_host_update_vtotal(struct mipi_dsi_host *host,
+			       const struct drm_display_mode *mode)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	u32 total;
+
+	if (!msm_host->mode || !msm_host->enabled)
+		return -EINVAL;
+
+	drm_mode_copy(msm_host->mode, mode);
+	total = dsi_read(msm_host, REG_DSI_TOTAL) & ~DSI_TOTAL_V_TOTAL__MASK;
+	dsi_write(msm_host, REG_DSI_TOTAL,
+		  total | DSI_TOTAL_V_TOTAL(mode->vtotal - 1));
+
+	return 0;
+}
+
 int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
 				  const struct drm_display_mode *mode)
 {
