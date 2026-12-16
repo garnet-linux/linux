@@ -41,9 +41,9 @@ struct nt37706_panel {
  * On the first prepare only, keep the N16 PA panel as the bootloader left it
  * (no reset, no init) if its supplies are on and reset is released.
  */
-static bool pa_reuse_boot;
+static bool pa_reuse_boot = true;
 module_param(pa_reuse_boot, bool, 0444);
-MODULE_PARM_DESC(pa_reuse_boot, "Reuse the boot-initialised N16 PA panel on first prepare ");
+MODULE_PARM_DESC(pa_reuse_boot, "Reuse the boot-initialised N16 PA panel on first prepare (default: on)");
 
 static const struct regulator_bulk_data nt37706_supplies[] = {
 	{ .supply = "vddio" },
