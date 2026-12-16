@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Xiaomi Garnet with the N16 36 0d 0a (PA) panel. */
+#include "sm7435-xiaomi-garnet.dts"
+
+&pm6150l_l4 {
+	regulator-boot-on;
+};
+
+&pm8350b_l1 {
+	regulator-boot-on;
+	/* First 8 mV step at or above 1.25 V, as set by the bootloader. */
+	regulator-min-microvolt = <1256000>;
+	regulator-max-microvolt = <1256000>;
+};
+
+&mdss_dsi0 {
+	panel@0 {
+		compatible = "xiaomi,garnet-n16-pa";
+	};
+};
