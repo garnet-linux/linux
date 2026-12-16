@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Xiaomi Garnet N16 PA, 60 Hz, vendor cmds@60. */
+/* Xiaomi Garnet N16 PA, vendor cmds@60/90/120. */
 
-static void n16_pa_on(struct mipi_dsi_multi_context *ctx)
+static void n16_pa_on(struct mipi_dsi_multi_context *ctx, u8 gamma)
 {
 	nt37706_write_seq(ctx, 0xff, 0x5a, 0x82);
 	nt37706_write_seq(ctx, 0xf9, 0x01);
@@ -144,7 +144,7 @@ static void n16_pa_on(struct mipi_dsi_multi_context *ctx)
 	nt37706_write_seq(ctx, 0x59, 0x09);
 	nt37706_write_seq(ctx, 0x5d, 0x00);
 	nt37706_write_seq(ctx, 0x6f, 0x01);
-	nt37706_write_seq(ctx, 0x6c, 0x00);
+	nt37706_long_write(ctx, (const u8[]){ 0x6c, gamma }, 2);
 	nt37706_write_seq(ctx, 0xf0, 0xaa, 0x10);
 	nt37706_write_seq(ctx, 0xb0, 0x05, 0x4c, 0x01, 0x31, 0x01, 0x04, 0xc4);
 	nt37706_write_seq(ctx, 0xff, 0x5a, 0x80);
