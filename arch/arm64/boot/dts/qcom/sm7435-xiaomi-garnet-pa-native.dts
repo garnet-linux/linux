@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/* Xiaomi Garnet with a confirmed N16 PA (36 0d 0a). */
+/dts-v1/;
+
+#include "sm7435-xiaomi-garnet.dtsi"
+
+/ {
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpios = <&pm6150l_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_vddio_default>;
+	};
+};
+
+&pm6150l_gpios {
+	panel_vddio_default: panel-vddio-default-state {
+		pins = "gpio9";
+		function = "normal";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
+	};
+};
+
+&apps_rsc {
+	regulators-1 {
+		/* PA VCI (L4E). */
+		pm6150l_l4: ldo4 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+	};
+
+	regulators-2 {
+		compatible = "qcom,pm8350b-rpmh-regulators";
+		qcom,pmic-id = "d";
+
+		/* PA VDDD (L1D): first 8 mV step at or above 1.25 V. */
+		pm8350b_l1: ldo1 {
+			regulator-min-microvolt = <1256000>;
+			regulator-max-microvolt = <1256000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+	};
+};
+
+&splash {
+	iommu-addresses = <&mdss 0x0 0xb8000000 0x0 0x2b00000>;
+};
+
+&tlmm {
+	disp_reset_default: disp-reset-default-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+};
+
+&mdss {
+	/* Keep the firmware scanout alive until DPU takes over. */
+	/delete-property/ resets;
+	memory-region = <&splash>;
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+
+	panel@0 {
+		compatible = "xiaomi,garnet-n16-pa";
+		reg = <0>;
+
+		vddio-supply = <&panel_vddio>;
+		vci-supply = <&pm6150l_l4>;
+		vddd-supply = <&pm8350b_l1>;
+
+		reset-gpios = <&tlmm 97 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&disp_reset_default>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&panel_in>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+};

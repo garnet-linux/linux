@@ -1,19 +1,33 @@
 # Xiaomi Garnet (Redmi Note 13 Pro 5G / POCO X6 5G)
 
-The firmware splash stays visible until MSM takes over the N16 PA panel
-and provides the first console. EFI/GOP and booti use the same DTB.
-The native mode is 1220×2712 at 60 Hz (preferred), 90 Hz or 120 Hz.
+One kernel Image supports both display paths. Select the DTB before boot
+using the **active** Android panel name, not a list of supported panels.
+The same selection applies to EFI and booti:
+
+- N16 PA `36 0d 0a` (`xiaomi 36 0d 0a video mode dsc dsi panel`):
+  `sm7435-xiaomi-garnet-pa-native.dtb`. Firmware splash until MSM takes
+  over at 1220×2712, 60 Hz preferred, 90 and 120 Hz selectable.
+- N16 `42 02 0b`, `41 02 0c`, other or unknown:
+  `sm7435-xiaomi-garnet.dtb`. Simpledrm uses the firmware framebuffer;
+  no native DSI commands, refresh switching or panel brightness control.
+
+The bootloader must leave the 1220×2712 framebuffer at 0xb8000000 with
+4880-byte stride. The DTB selects the driver; the kernel cannot identify
+the panel by reading DCS before taking over the firmware link.
 Configure scaling in each desktop environment or compositor.
 
 ## Build
 
 ```sh
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig garnet.config
-make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image qcom/sm7435-xiaomi-garnet.dtb
+make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) Image \
+    qcom/sm7435-xiaomi-garnet.dtb qcom/sm7435-xiaomi-garnet-pa-native.dtb
 ```
 
 - `arch/arm64/boot/Image` (EFI stub) -> ESP `/vmlinuz`
-- `arch/arm64/boot/dts/qcom/sm7435-xiaomi-garnet.dtb` -> ESP `/sm7435-xiaomi-garnet.dtb`
+- Copy the selected DTB from `arch/arm64/boot/dts/qcom/` to the ESP.
+  The example below defaults to simpledrm. For confirmed PA, use the
+  `-pa-native.dtb` filename in both the copy and the boot entry.
 
 ## ESP
 
@@ -47,8 +61,7 @@ devicetree /sm7435-xiaomi-garnet.dtb
 options console=tty0 clk_ignore_unused pd_ignore_unused msm.separate_gpu_kms=1 panic=10 rdinit=/init rw root=/dev/sda34
 ```
 
-Keep `clk_ignore_unused pd_ignore_unused`: the splash must stay alive
-until msm takes over the panel.
+Keep `clk_ignore_unused pd_ignore_unused` to preserve firmware scanout.
 
 Create and flash (Android on slot B, `boot_a` is the inactive slot):
 
@@ -71,6 +84,11 @@ In the U-Boot menu (Volume Down opens it) choose `Boot`
 (`bootefi bootmgr`), which starts systemd-boot from the ESP.
 
 ## Display check
+
+Fallback: `cat /proc/fb` shows `simpledrmdrmfb`, with no native panel
+probe. Check for SMMU faults and verify a stable, legible console.
+
+Confirmed PA:
 
 ```
 efi: EFI v2.11 by Das U-Boot
