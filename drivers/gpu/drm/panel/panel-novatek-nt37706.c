@@ -102,14 +102,9 @@ static void nt37706_long_write(struct mipi_dsi_multi_context *ctx,
 #include "panel-xiaomi-n16-pa.h"
 
 /* Android cmds@60/90/120 differ only in the 0x6c parameter. */
-static u8 n16_pa_gamma(struct nt37706_panel *ctx)
+static u8 n16_pa_mode_gamma(const struct drm_display_mode *mode)
 {
-	struct drm_connector *connector = ctx->connector;
-
-	if (!connector || !connector->state || !connector->state->crtc)
-		return 0;
-
-	switch (drm_mode_vrefresh(&connector->state->crtc->state->mode)) {
+	switch (drm_mode_vrefresh(mode)) {
 	case 120:
 		return 2;
 	case 90:
@@ -117,6 +112,16 @@ static u8 n16_pa_gamma(struct nt37706_panel *ctx)
 	default:
 		return 0;
 	}
+}
+
+static u8 n16_pa_gamma(struct nt37706_panel *ctx)
+{
+	struct drm_connector *connector = ctx->connector;
+
+	if (!connector || !connector->state || !connector->state->crtc)
+		return 0;
+
+	return n16_pa_mode_gamma(&connector->state->crtc->state->mode);
 }
 
 #define NT37706_SWITCH_PAGE	0xf0
@@ -709,6 +714,27 @@ static const struct drm_panel_funcs nt37706_panel_funcs = {
 	.get_modes = nt37706_get_modes,
 };
 
+/* Vendor dfps: VFP-only switch plus the HS gamma write, sent before flush. */
+static int n16_pa_seamless_mode_set(struct drm_panel *panel,
+				    const struct drm_display_mode *mode)
+{
+	struct nt37706_panel *ctx = to_nt37706_panel(panel);
+	u8 gamma = n16_pa_mode_gamma(mode);
+	ssize_t ret;
+
+	ret = mipi_dsi_dcs_write(ctx->dsi, 0x6c, &gamma, 1);
+
+	return ret < 0 ? ret : 0;
+}
+
+static const struct drm_panel_funcs n16_pa_panel_funcs = {
+	.prepare = nt37706_prepare,
+	.enable = nt37706_enable,
+	.unprepare = nt37706_unprepare,
+	.get_modes = nt37706_get_modes,
+	.seamless_mode_set = n16_pa_seamless_mode_set,
+};
+
 static int nt37706_bl_update_status(struct backlight_device *bl)
 {
 	struct nt37706_panel *ctx = bl_get_data(bl);
@@ -772,8 +798,10 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 	struct nt37706_panel *ctx;
 	int ret;
 
+	bool n16_pa = of_device_is_compatible(dev->of_node, "xiaomi,garnet-n16-pa");
+
 	ctx = devm_drm_panel_alloc(dev, struct nt37706_panel, panel,
-				   &nt37706_panel_funcs,
+				   n16_pa ? &n16_pa_panel_funcs : &nt37706_panel_funcs,
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
@@ -794,7 +822,7 @@ static int nt37706_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset GPIO\n");
 
-	ctx->n16_pa = of_device_is_compatible(dev->of_node, "xiaomi,garnet-n16-pa");
+	ctx->n16_pa = n16_pa;
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
