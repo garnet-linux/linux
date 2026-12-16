@@ -332,6 +332,32 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
 	programmable_fetch_config(phys_enc, &timing_params);
 }
 
+/*
+ * Live VFP switch (solo interface): only INTF timing and prefetch change.
+ * Both are double-buffered and latch on the INTF flush of the next
+ * kickoff, at a frame boundary; CTL and pingpong routing stay untouched.
+ */
+static void dpu_encoder_phys_vid_update_timing(struct dpu_encoder_phys *phys_enc,
+					       const struct drm_display_mode *mode)
+{
+	struct dpu_hw_intf_timing_params timing = { 0 };
+	const struct msm_format *fmt;
+	unsigned long lock_flags;
+
+	phys_enc->cached_mode = *mode;
+	drm_mode_to_intf_timing_params(phys_enc, mode, &timing);
+	fmt = mdp_get_format(&phys_enc->dpu_kms->base,
+			     dpu_encoder_get_drm_fmt(phys_enc), 0);
+
+	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+	phys_enc->hw_intf->ops.setup_timing_gen(phys_enc->hw_intf, &timing, fmt);
+	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+
+	programmable_fetch_config(phys_enc, &timing);
+	phys_enc->hw_ctl->ops.update_pending_flush_intf(phys_enc->hw_ctl,
+							phys_enc->hw_intf->idx);
+}
+
 static void dpu_encoder_phys_vid_vblank_irq(void *arg)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
@@ -741,6 +767,7 @@ static void dpu_encoder_phys_vid_init_ops(struct dpu_encoder_phys_ops *ops)
 	ops->is_master = dpu_encoder_phys_vid_is_master;
 	ops->atomic_mode_set = dpu_encoder_phys_vid_atomic_mode_set;
 	ops->enable = dpu_encoder_phys_vid_enable;
+	ops->update_timing = dpu_encoder_phys_vid_update_timing;
 	ops->disable = dpu_encoder_phys_vid_disable;
 	ops->control_vblank_irq = dpu_encoder_phys_vid_control_vblank_irq;
 	ops->wait_for_commit_done = dpu_encoder_phys_vid_wait_for_commit_done;

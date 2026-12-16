@@ -5,6 +5,7 @@
 
 #include "dsi.h"
 
+#include <drm/drm_of.h>
 #include <drm/drm_panel.h>
 
 bool msm_dsi_is_cmd_mode(struct msm_dsi *msm_dsi)
@@ -22,6 +23,37 @@ struct drm_dsc_config *msm_dsi_get_dsc_config(struct msm_dsi *msm_dsi)
 bool msm_dsi_wide_bus_enabled(struct msm_dsi *msm_dsi)
 {
 	return msm_dsi_host_is_wide_bus_enabled(msm_dsi->host);
+}
+
+/* Modes differ only in the vertical front porch: same VBP, VSW, clock. */
+bool msm_dsi_seamless_vfp_ok(struct msm_dsi *msm_dsi,
+			     const struct drm_display_mode *a,
+			     const struct drm_display_mode *b)
+{
+	if (msm_dsi_is_cmd_mode(msm_dsi) || msm_dsi_is_bonded_dsi(msm_dsi) ||
+	    !drm_panel_has_seamless_mode_set(msm_dsi->panel))
+		return false;
+
+	return a->clock == b->clock && a->flags == b->flags &&
+	       a->hdisplay == b->hdisplay && a->hsync_start == b->hsync_start &&
+	       a->hsync_end == b->hsync_end && a->htotal == b->htotal &&
+	       a->hskew == b->hskew && a->vdisplay == b->vdisplay &&
+	       a->vscan == b->vscan &&
+	       a->vsync_end - a->vsync_start == b->vsync_end - b->vsync_start &&
+	       a->vtotal - a->vsync_end == b->vtotal - b->vsync_end;
+}
+
+/* Panel command first, then the host timing; DPU flushes INTF after this. */
+int msm_dsi_seamless_vfp(struct msm_dsi *msm_dsi,
+			 const struct drm_display_mode *mode)
+{
+	int ret;
+
+	ret = drm_panel_seamless_mode_set(msm_dsi->panel, mode);
+	if (ret)
+		return ret;
+
+	return msm_dsi_host_update_vtotal(msm_dsi->host, mode);
 }
 
 static int dsi_get_phy(struct msm_dsi *msm_dsi)
@@ -136,6 +168,9 @@ static int dsi_bind(struct device *dev, struct device *master, void *data)
 			return PTR_ERR(ext_bridge);
 
 		msm_dsi->next_bridge = ext_bridge;
+		/* Optional: only panels can do seamless VFP switches. */
+		drm_of_find_panel_or_bridge(msm_dsi->pdev->dev.of_node, 1, 0,
+					    &msm_dsi->panel, NULL);
 	}
 
 	priv->kms->dsi[msm_dsi->id] = msm_dsi;

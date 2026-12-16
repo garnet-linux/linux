@@ -724,6 +724,42 @@ void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
 	}
 }
 
+/* Single video mode DSI interface whose panel allows VFP-only switches. */
+bool dpu_encoder_seamless_vfp_ok(struct drm_encoder *drm_enc,
+				 const struct drm_display_mode *old_mode,
+				 const struct drm_display_mode *new_mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct msm_display_info *disp_info = &dpu_enc->disp_info;
+
+	if (disp_info->intf_type != INTF_DSI || disp_info->is_cmd_mode ||
+	    dpu_enc->num_phys_encs != 1 ||
+	    dpu_enc->phys_encs[0]->split_role != ENC_ROLE_SOLO ||
+	    !dpu_enc->phys_encs[0]->ops.update_timing)
+		return false;
+
+	return msm_dsi_seamless_vfp_ok(priv->kms->dsi[disp_info->h_tile_instance[0]],
+				       old_mode, new_mode);
+}
+
+/* Called from CRTC atomic_flush: panel + DSI now, INTF at the next flush. */
+void dpu_encoder_seamless_vfp(struct drm_encoder *drm_enc,
+			      const struct drm_display_mode *mode)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+	struct msm_drm_private *priv = drm_enc->dev->dev_private;
+	struct dpu_encoder_phys *phys = dpu_enc->phys_encs[0];
+	int ret;
+
+	ret = msm_dsi_seamless_vfp(priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[0]],
+				   mode);
+	if (ret)
+		DPU_ERROR_ENC(dpu_enc, "seamless VFP switch: %d\n", ret);
+
+	phys->ops.update_timing(phys, mode);
+}
+
 bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_commit *state)
 {
 	struct drm_connector *connector;
