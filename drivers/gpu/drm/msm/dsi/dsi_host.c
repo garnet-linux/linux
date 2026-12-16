@@ -5,7 +5,6 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
-#include <linux/module.h>
 #include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
@@ -36,16 +35,6 @@
 #define DSI_RESET_TOGGLE_DELAY_MS 20
 
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);
-
-/*
- * EXPERIMENT: on sm7435 the first cmd DMA faults the SMMU at iova 0 although
- * DMA_BASE holds the right iova. Allow clearing FROM_FRAME_BUFFER from the
- * kernel command line (msm.dsi_dma_from_fb=0) to see if the engine then
- * fetches from DMA_BASE.
- */
-static bool dsi_dma_from_fb = true;
-module_param_named(dsi_dma_from_fb, dsi_dma_from_fb, bool, 0444);
-MODULE_PARM_DESC(dsi_dma_from_fb, "Set CMD_DMA_CTRL.FROM_FRAME_BUFFER (default: 1)");
 
 static int dsi_get_version(const void __iomem *base, u32 *major, u32 *minor)
 {
@@ -201,6 +190,9 @@ struct msm_dsi_host {
 	bool enabled;
 	/* true once the DPU timing engine feeds the video engine */
 	bool video_streaming;
+	bool garnet_pa;
+	/* runtime PM reference held while firmware video still runs */
+	bool fw_video_ref;
 	int irq;
 };
 
@@ -253,10 +245,23 @@ dsi_get_config(struct msm_dsi_host *msm_host)
 
 	DBG("%s: Version %x:%x\n", __func__, major, minor);
 
+	/*
+	 * Garnet: the bootloader display is still running. Suspending now
+	 * would also suspend MDSS and gate the clocks of its scanout, which
+	 * the panel shows as a flash. Keep DSI (and MDSS) active until Linux
+	 * powers the link on itself.
+	 */
+	if (of_machine_is_compatible("xiaomi,garnet") &&
+	    (dsi_read(msm_host, REG_DSI_CTRL) &
+	     (DSI_CTRL_ENABLE | DSI_CTRL_VID_MODE_EN)) ==
+	    (DSI_CTRL_ENABLE | DSI_CTRL_VID_MODE_EN))
+		msm_host->fw_video_ref = true;
+
 disable_clks:
 	clk_disable_unprepare(ahb_clk);
 runtime_put:
-	pm_runtime_put_sync(dev);
+	if (!msm_host->fw_video_ref)
+		pm_runtime_put_sync(dev);
 exit:
 	return cfg_hnd;
 }
@@ -600,10 +605,24 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
 	clk_disable_unprepare(msm_host->byte_clk);
 }
 
+static u32 dsi_dsc_bits_per_pclk(const struct msm_dsi_host *host)
+{
+	/* PA carries 10 bpc DSC over an RGB888 video link. */
+	if (host->garnet_pa)
+		return mipi_dsi_pixel_format_to_bpp(host->format);
+
+	return host->dsc->bits_per_component * 3;
+}
+
+u32 msm_dsi_dsc_bits_per_pclk(struct msm_dsi *dsi)
+{
+	return dsi_dsc_bits_per_pclk(to_msm_dsi_host(dsi->host));
+}
+
 /**
  * dsi_adjust_pclk_for_compression() - Adjust the pclk rate for compression case
  * @mode: The selected mode for the DSI output
- * @dsc: DRM DSC configuration for this DSI output
+ * @host: DSI host with DSC enabled
  * @is_bonded_dsi: True if two DSI controllers are bonded
  *
  * Adjust the pclk rate by calculating a new hdisplay proportional to
@@ -622,7 +641,7 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
  */
 static unsigned long
 dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
-				const struct drm_dsc_config *dsc,
+				const struct msm_dsi_host *host,
 				bool is_bonded_dsi)
 {
 	int hdisplay, new_hdisplay, new_htotal;
@@ -637,8 +656,8 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 	if (is_bonded_dsi)
 		hdisplay /= 2;
 
-	new_hdisplay = DIV_ROUND_UP(hdisplay * drm_dsc_get_bpp_int(dsc),
-				    dsc->bits_per_component * 3);
+	new_hdisplay = DIV_ROUND_UP(hdisplay * drm_dsc_get_bpp_int(host->dsc),
+				    dsi_dsc_bits_per_pclk(host));
 
 	if (is_bonded_dsi)
 		new_hdisplay *= 2;
@@ -649,14 +668,14 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 }
 
 static unsigned long dsi_get_pclk_rate(const struct drm_display_mode *mode,
-		const struct drm_dsc_config *dsc, bool is_bonded_dsi)
+		const struct msm_dsi_host *host, bool is_bonded_dsi)
 {
 	unsigned long pclk_rate;
 
 	pclk_rate = mode->clock * 1000u;
 
-	if (dsc)
-		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, is_bonded_dsi);
+	if (host->dsc)
+		pclk_rate = dsi_adjust_pclk_for_compression(mode, host, is_bonded_dsi);
 
 	/*
 	 * For bonded DSI mode, the current DRM mode has the complete width of the
@@ -676,7 +695,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
+	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host, is_bonded_dsi);
 	unsigned long pclk_bpp;
 
 	if (lanes == 0) {
@@ -695,15 +714,12 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
+	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
 	DBG("pclk=%lu, bclk=%lu", msm_host->pixel_clk_rate,
 				msm_host->byte_clk_rate);
-	dev_info(&msm_host->pdev->dev, "DEBUG calc pclk=%lu byte=%lu fmt=%d lanes=%d\n",
-		 msm_host->pixel_clk_rate, msm_host->byte_clk_rate,
-		 msm_host->format, msm_host->lanes);
 }
 
 int dsi_calc_clk_rate_6g(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
@@ -899,7 +915,7 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 	}
 
 	dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
-			(dsi_dma_from_fb ? DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER : 0) |
+			DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER |
 			DSI_CMD_DMA_CTRL_LOW_POWER);
 
 	data = 0;
@@ -1091,7 +1107,7 @@ static void dsi_timing_setup(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 		h_total -= hdisplay;
 		if (wide_bus_enabled) {
 			if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
-				bits_per_pclk = dsc->bits_per_component * 3;
+				bits_per_pclk = dsi_dsc_bits_per_pclk(msm_host);
 			else
 				bits_per_pclk = 48;
 		} else {
@@ -1214,7 +1230,7 @@ static void dsi_set_tx_power_mode(int mode, struct msm_dsi_host *msm_host)
 	 * and the first HS command fetches from iova 0 (SMMU fault, DSI DLN0
 	 * PHY error flood). Write the whole value, like dsi_ctrl_enable().
 	 */
-	u32 data = dsi_dma_from_fb ? DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER : 0;
+	u32 data = DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER;
 
 	if (mode != 0)
 		data |= DSI_CMD_DMA_CTRL_LOW_POWER;
@@ -1466,17 +1482,32 @@ int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *dma_base)
 	return 0;
 }
 
-/* DEBUG: dump the whole DSI controller register block (0x000-0x1ff) */
-static void dsi_dbg_dump(struct msm_dsi_host *msm_host, const char *tag)
+/* Feed the embedded packet directly, without a VBIF memory fetch. */
+static int dsi_cmd_fifo_trigger(struct msm_dsi_host *msm_host, int len)
 {
-	u32 buf[128];
+	const struct msm_dsi_cfg_handler *cfg = msm_host->cfg_hnd;
+	const u32 *words;
 	int i;
 
-	for (i = 0; i < 128; i++)
-		buf[i] = dsi_read(msm_host, i * 4);
-	dev_info(&msm_host->pdev->dev, "dsi regs [%s]:\n", tag);
-	print_hex_dump(KERN_INFO, "dsiregs: ", DUMP_PREFIX_OFFSET, 16, 4, buf,
-		       sizeof(buf), false);
+	words = cfg->ops->tx_buf_get(msm_host);
+	if (IS_ERR(words))
+		return PTR_ERR(words);
+
+	dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL,
+		  DSI_TEST_PATTERN_GEN_CTRL_CMD_DMA_TPG_EN |
+		  DSI_TEST_PATTERN_GEN_CTRL_TPG_DMA_FIFO_MODE |
+		  DSI_TEST_PATTERN_GEN_CTRL_CMD_DMA_PATTERN_SEL(CMD_DMA_CUSTOM_PATTERN_DMA_FIFO));
+	for (i = 0; i < len / 4; i++)
+		dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, words[i]);
+	/* FIFO writes are paired; padding is not part of the transfer. */
+	if (i & 1)
+		dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, 0);
+	if (cfg->ops->tx_buf_put)
+		cfg->ops->tx_buf_put(msm_host);
+
+	dsi_write(msm_host, REG_DSI_DMA_LEN, len);
+	dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
+	return 0;
 }
 
 static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
@@ -1484,7 +1515,7 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
 	int ret;
 	uint64_t dma_base;
-	bool triggered;
+	bool triggered, fifo = msm_host->garnet_pa && len <= 64;
 
 	ret = cfg_hnd->ops->dma_base_get(msm_host, &dma_base);
 	if (ret) {
@@ -1494,39 +1525,33 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
 
 	reinit_completion(&msm_host->dma_comp);
 
-	/* DEBUG: iova we hand to the controller vs. what the registers hold */
-	dev_info(&msm_host->pdev->dev,
-		 "cmd dma: hw ver=%08x iova=%#llx len=%d tx_size=%d",
-		 dsi_read(msm_host, REG_DSI_VERSION), dma_base, len,
-		 msm_host->tx_size);
-
 	dsi_wait4video_eng_busy(msm_host);
 
-	triggered = msm_dsi_manager_cmd_xfer_trigger(
-						msm_host->id, dma_base, len);
+	if (fifo) {
+		ret = dsi_cmd_fifo_trigger(msm_host, len);
+		if (ret)
+			return ret;
+		triggered = true;
+	} else {
+		triggered = msm_dsi_manager_cmd_xfer_trigger(msm_host->id, dma_base, len);
+	}
 	if (triggered) {
 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
 					msecs_to_jiffies(200));
 		DBG("ret=%d", ret);
-		if (ret == 0) {
-			dev_err(&msm_host->pdev->dev,
-				"DMA timeout: CTRL=%08x STATUS0=%08x INTR=%08x TRIG_CTRL=%08x DMA_CTRL=%08x\n",
-				dsi_read(msm_host, REG_DSI_CTRL),
-				dsi_read(msm_host, REG_DSI_STATUS0),
-				dsi_read(msm_host, REG_DSI_INTR_CTRL),
-				dsi_read(msm_host, REG_DSI_TRIG_CTRL),
-				dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL));
-			dsi_dbg_dump(msm_host, "timeout");
-			dev_err(&msm_host->pdev->dev,
-				"DMA timeout: DMA_BASE=%08x DMA_LEN=%08x iova=%#llx\n",
-				dsi_read(msm_host, REG_DSI_DMA_BASE),
-				dsi_read(msm_host, REG_DSI_DMA_LEN), dma_base);
+		if (ret == 0)
 			ret = -ETIMEDOUT;
-		} else {
+		else
 			ret = len;
-		}
 	} else {
 		ret = len;
+	}
+
+	if (fifo) {
+		dsi_write(msm_host, REG_DSI_TEST_PATTERN_GEN_CTRL, 0);
+		dsi_write(msm_host, REG_DSI_TPG_DMA_FIFO_RESET, 1);
+		udelay(1);
+		dsi_write(msm_host, REG_DSI_TPG_DMA_FIFO_RESET, 0);
 	}
 
 	return ret;
@@ -1711,16 +1736,6 @@ static void dsi_fifo_status(struct msm_dsi_host *msm_host)
 
 	/* fifo underflow, overflow */
 	if (status) {
-		static int dbg_cnt;
-
-		if (dbg_cnt++ < 4)
-			dev_err(&msm_host->pdev->dev,
-				"DEBUG FIFO_STATUS=0x%08x STATUS0=0x%08x CTRL=0x%08x pclk=%lu byte=%lu bytes_per_line=%d\n",
-				status, dsi_read(msm_host, REG_DSI_STATUS0),
-				dsi_read(msm_host, REG_DSI_CTRL),
-				clk_get_rate(msm_host->pixel_clk),
-				clk_get_rate(msm_host->byte_clk),
-				msm_host->dsc ? msm_dsc_get_bytes_per_line(msm_host->dsc) : 0);
 		dsi_write(msm_host, REG_DSI_FIFO_STATUS, status);
 		msm_host->err_work_state |= DSI_ERR_STATE_FIFO;
 		if (status & DSI_FIFO_STATUS_CMD_MDP_FIFO_UNDERFLOW)
@@ -1810,6 +1825,7 @@ static int dsi_host_attach(struct mipi_dsi_host *host,
 	msm_host->lanes = dsi->lanes;
 	msm_host->format = dsi->format;
 	msm_host->mode_flags = dsi->mode_flags;
+	msm_host->garnet_pa = of_device_is_compatible(dsi->dev.of_node, "xiaomi,garnet-n16-pa");
 	if (dsi->dsc) {
 		msm_host->dsc = dsi->dsc;
 		if (dsi->mode_flags & MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT)
@@ -1996,8 +2012,9 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
-	/* DPU supports only pre-SCR panels */
-	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
+	/* PA uses a fixed DSC 1.2 decoder configuration without a PPS. */
+	ret = drm_dsc_setup_rc_params(dsc, msm_host->garnet_pa ?
+				      DRM_DSC_1_2_444 : DRM_DSC_1_1_PRE_SCR);
 	if (ret) {
 		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
 		return ret;
@@ -2498,12 +2515,6 @@ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
 	dsi_write(msm_host, REG_DSI_DMA_LEN, len);
 	dsi_write(msm_host, REG_DSI_TRIG_DMA, 1);
 
-	/* DEBUG: correlate cmd-DMA IOVA with SMMU faults (SID 0x800, iova 0) */
-	pr_err("GARNET-DBG dsi%d: dma_base=%#x len=%u rb_base=%#x cmd_dma_ctrl=%#x\n",
-	       msm_host->id, dma_base, len,
-	       dsi_read(msm_host, REG_DSI_DMA_BASE),
-	       dsi_read(msm_host, REG_DSI_CMD_DMA_CTRL));
-
 	/* Make sure trigger happens */
 	wmb();
 }
@@ -2519,6 +2530,13 @@ void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,
 void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	/* INTF1 has drained. Stop firmware video before changing PHY clocks. */
+	if (msm_host->garnet_pa &&
+	    (dsi_read(msm_host, REG_DSI_CTRL) & DSI_CTRL_VID_MODE_EN)) {
+		dsi_write(msm_host, REG_DSI_CTRL, 0);
+		dsi_sw_reset(msm_host);
+	}
 
 	DBG("");
 	dsi_write(msm_host, REG_DSI_PHY_RESET, DSI_PHY_RESET_RESET);
@@ -2670,13 +2688,15 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 		goto fail_disable_clk;
 	}
 
-	dsi_dbg_dump(msm_host, "bootloader state");
 	dsi_timing_setup(msm_host, is_bonded_dsi);
 	dsi_sw_reset(msm_host);
 	dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
-	dsi_dbg_dump(msm_host, "after ctrl_enable");
 
 	msm_host->power_on = true;
+	if (msm_host->fw_video_ref) {
+		msm_host->fw_video_ref = false;
+		pm_runtime_put(&msm_host->pdev->dev);
+	}
 	mutex_unlock(&msm_host->dev_mutex);
 
 	return 0;
