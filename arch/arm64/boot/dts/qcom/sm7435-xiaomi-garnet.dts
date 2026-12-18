@@ -210,6 +210,13 @@
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
+		/* BT IO rail */
+		pm6450_l22: ldo22 {
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
 		/* USB HS PHY 1.8 V rail */
 		pm6450_l23: ldo23 {
 			regulator-min-microvolt = <1800000>;
@@ -358,6 +365,37 @@
 		bias-disable;
 	};
 
+	/* BT HS UART: CTS, RTS, TX, RX on GPIO14-17 */
+	bt_uart_default: bt-uart-default-state {
+		cts-pins {
+			pins = "gpio14";
+			function = "qup1_se5_l0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio15";
+			function = "qup1_se5_l1";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio16";
+			function = "qup1_se5_l2";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio17";
+			function = "qup1_se5_l3";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	/* the GPIOs are requested by the touchscreen driver */
 	ts_int_default: ts-int-default-state {
 		pins = "gpio98";
@@ -436,6 +474,28 @@
 
 		touchscreen-size-x = <1220>;
 		touchscreen-size-y = <2712>;
+	};
+};
+
+&uart11 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&bt_uart_default>;
+
+	bluetooth {
+		/*
+		 * The stock DT calls this wcn3990; the chip reports the
+		 * Cherokee/WCN399x-class ID 0x40010320 and ROM 0x0302.
+		 */
+		compatible = "qcom,wcn3990-bt";
+		vddio-supply = <&pm6450_l22>;
+		vddxo-supply = <&pm6150l_l1>;
+		vddrf-supply = <&pm6450_l14>;
+		vddch0-supply = <&pm6150l_l10>;
+		swctrl-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
+		/* 3 Mbaud is the highest rate the SM7435 SE5 clock table has */
+		max-speed = <3000000>;
 	};
 };
 

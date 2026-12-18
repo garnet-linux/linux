@@ -1229,6 +1229,16 @@
 				dma-names = "tx", "rx";
 				status = "disabled";
 			};
+
+			/* wrapper 1 SE5 (downstream: qupv3_se11_4uart, Bluetooth) */
+			uart11: serial@a94000 {
+				compatible = "qcom,geni-uart";
+				reg = <0x0 0x00a94000 0x0 0x4000>;
+				interrupts = <GIC_SPI 358 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&gcc GCC_QUPV3_WRAP1_S5_CLK>;
+				clock-names = "se";
+				status = "disabled";
+			};
 		};
 
 		/*
