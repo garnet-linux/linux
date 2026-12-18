@@ -68,6 +68,7 @@
 #define GCC_DISP_HF_AXI_CLK			29
 #define GCC_QUPV3_WRAP1_S5_CLK			30
 #define GCC_QUPV3_WRAP1_S5_CLK_SRC		31
+#define GCC_QUPV3_WRAP1_S5_DIV_CLK_SRC		32
 
 /* GCC resets */
 #define GCC_UFS_PHY_BCR				0
