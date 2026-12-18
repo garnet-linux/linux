@@ -376,29 +376,53 @@
 			pins = "gpio14";
 			function = "qup1_se5_l0";
 			drive-strength = <2>;
-			bias-disable;
+			bias-bus-hold;
 		};
 
 		rts-pins {
 			pins = "gpio15";
 			function = "qup1_se5_l1";
 			drive-strength = <2>;
-			bias-pull-down;
+			bias-disable;
 		};
 
 		tx-pins {
 			pins = "gpio16";
 			function = "qup1_se5_l2";
 			drive-strength = <2>;
-			bias-pull-up;
+			bias-disable;
 		};
 
 		rx-pins {
 			pins = "gpio17";
 			function = "qup1_se5_l3";
 			drive-strength = <2>;
-			bias-disable;
+			bias-pull-up;
 		};
+	};
+
+	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
+		pins = "gpio14";
+		function = "gpio";
+		bias-bus-hold;
+	};
+
+	bt_uart_sleep_rts: bt-uart-sleep-rts-state {
+		pins = "gpio15";
+		function = "gpio";
+		bias-pull-down;
+	};
+
+	bt_uart_sleep_tx: bt-uart-sleep-tx-state {
+		pins = "gpio16";
+		function = "gpio";
+		bias-pull-up;
+	};
+
+	bt_uart_sleep_rx: bt-uart-sleep-rx-state {
+		pins = "gpio17";
+		function = "gpio";
+		bias-pull-up;
 	};
 
 	/* the GPIOs are requested by the touchscreen driver */
@@ -485,8 +509,10 @@
 &uart11 {
 	status = "okay";
 
-	pinctrl-names = "default";
+	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&bt_uart_default>;
+	pinctrl-1 = <&bt_uart_sleep_cts>, <&bt_uart_sleep_rts>,
+		    <&bt_uart_sleep_tx>, <&bt_uart_sleep_rx>;
 
 	bluetooth {
 		/*
@@ -496,6 +522,7 @@
 		 * command-complete payload.
 		 */
 		compatible = "qcom,wcn3991-bt";
+		firmware-name = "crnv32u.bin";
 		vddio-supply = <&pm6450_l22>;
 		vddxo-supply = <&pm6150l_l1>;
 		vddrf-supply = <&pm6450_l14>;
@@ -503,6 +530,7 @@
 		swctrl-gpios = <&tlmm 61 GPIO_ACTIVE_HIGH>;
 		/* 3 Mbaud is the highest rate the SM7435 SE5 clock table has */
 		max-speed = <3000000>;
+		local-bd-address = [ 1e 10 4e bd c6 38 ];
 	};
 };
 
