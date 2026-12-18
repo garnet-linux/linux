@@ -24,6 +24,11 @@
 	model = "Xiaomi Redmi Note 13 Pro 5G";
 	compatible = "xiaomi,garnet", "qcom,sm7435";
 
+	/* the GENI UART driver needs a line number for the BT port */
+	aliases {
+		serial0 = &uart11;
+	};
+
 	/*
 	 * No /chosen simple-framebuffer: it would disable sysfb, and the
 	 * firmware framebuffer comes from the UEFI GOP (U-Boot bootefi).
