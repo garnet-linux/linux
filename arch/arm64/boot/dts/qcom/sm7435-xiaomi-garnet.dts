@@ -491,9 +491,11 @@
 	bluetooth {
 		/*
 		 * The stock DT calls this wcn3990; the chip reports the
-		 * Cherokee/WCN399x-class ID 0x40010320 and ROM 0x0302.
+		 * Cherokee/WCN399x-class ID 0x40010320 and ROM 0x0302,
+		 * and answers the version command with the WCN3991-style
+		 * command-complete payload.
 		 */
-		compatible = "qcom,wcn3990-bt";
+		compatible = "qcom,wcn3991-bt";
 		vddio-supply = <&pm6450_l22>;
 		vddxo-supply = <&pm6150l_l1>;
 		vddrf-supply = <&pm6450_l14>;
