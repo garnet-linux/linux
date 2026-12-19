@@ -453,6 +453,110 @@
 		drive-strength = <2>;
 		bias-pull-down;
 	};
+
+	/* QUPv3 wrapper 0 SE2 I2C: SDA on GPIO24, SCL on GPIO25 */
+	qup0_se2_i2c_default: qup0-se2-i2c-default-state {
+		sda-pins {
+			pins = "gpio24";
+			function = "qup0_se2_l0";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		scl-pins {
+			pins = "gpio25";
+			function = "qup0_se2_l1";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	qup0_se2_i2c_sleep: qup0-se2-i2c-sleep-state {
+		pins = "gpio24", "gpio25";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Smart PA @0x34: reset GPIO43, speaker switch GPIO106, IRQ GPIO107 */
+	smartpa0_default: smartpa0-default-state {
+		reset-pins {
+			pins = "gpio43";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		spksw-pins {
+			pins = "gpio106";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		irq-pins {
+			pins = "gpio107";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	/* Smart PA @0x35: reset GPIO34, IRQ GPIO48 */
+	smartpa1_default: smartpa1-default-state {
+		reset-pins {
+			pins = "gpio34";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		irq-pins {
+			pins = "gpio48";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
+
+&qupv3_0 {
+	status = "okay";
+};
+
+/* I2C2 on QUPv3 wrapper 0 SE2 carries the two FourSemi smart PAs. */
+&i2c2 {
+	status = "okay";
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup0_se2_i2c_default>;
+	pinctrl-1 = <&qup0_se2_i2c_sleep>;
+
+	smartpa@34 {
+		compatible = "foursemi,fs16xx";
+		reg = <0x34>;
+		#sound-dai-cells = <0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <107 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+		spksw-gpios = <&tlmm 106 GPIO_ACTIVE_HIGH>;
+		firmware-name = "fs19xx.fsm";
+		pinctrl-names = "default";
+		pinctrl-0 = <&smartpa0_default>;
+		status = "okay";
+	};
+
+	smartpa@35 {
+		compatible = "foursemi,fs16xx";
+		reg = <0x35>;
+		#sound-dai-cells = <0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <48 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&tlmm 34 GPIO_ACTIVE_LOW>;
+		firmware-name = "fs19xx.fsm";
+		pinctrl-names = "default";
+		pinctrl-0 = <&smartpa1_default>;
+		status = "okay";
+	};
 };
 
 &qupv3_1 {

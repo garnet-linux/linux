@@ -1367,6 +1367,17 @@ config SND_SOC_FS210X
 	  Digital Input Class-D Power Amplifiers with Enhanced Signal Processing.
 	  The amplifiers support I2C and I2S/TDM.
 
+config SND_SOC_FS19XX
+	tristate 'FourSemi FS19xx/FS1958 digital audio amplifier'
+	depends on I2C
+	select GPIOLIB
+	select REGMAP_I2C
+	select CRC16
+	help
+	  Enable support for FourSemi FS19xx/FS1958 smart audio amplifiers.
+	  The FS19xx is a digital-input smart audio amplifier with an
+	  integrated DSP and multi-scene preset support.
+
 config SND_SOC_GTM601
 	tristate 'GTM601 UMTS modem audio codec'
 

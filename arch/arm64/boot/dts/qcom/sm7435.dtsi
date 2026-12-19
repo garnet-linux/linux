@@ -1201,6 +1201,36 @@
 			iommus = <&apps_smmu 0x416 0x0>;
 		};
 
+		/* QUPv3 wrapper 0 (serial engines 0..5 in downstream naming) */
+		qupv3_0: geniqup@9c0000 {
+			compatible = "qcom,geni-se-qup";
+			reg = <0x0 0x009c0000 0x0 0x2000>;
+			clocks = <&gcc GCC_QUPV3_WRAP_0_M_AHB_CLK>,
+				 <&gcc GCC_QUPV3_WRAP_0_S_AHB_CLK>;
+			clock-names = "m-ahb", "s-ahb";
+			#address-cells = <2>;
+			#size-cells = <2>;
+			/* stock: qupv3_0_geni_se iommus = <&apps_smmu 0x163 0x0> */
+			iommus = <&apps_smmu 0x163 0x0>;
+			ranges;
+			status = "disabled";
+
+			/* wrapper 0 SE2 (downstream: qupv3_se2_i2c) */
+			i2c2: i2c@988000 {
+				compatible = "qcom,geni-i2c";
+				reg = <0x0 0x00988000 0x0 0x4000>;
+				interrupts = <GIC_SPI 603 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&gcc GCC_QUPV3_WRAP0_S2_CLK>;
+				clock-names = "se";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				dmas = <&gpi_dma0 0 2 QCOM_GPI_I2C>,
+				       <&gpi_dma0 1 2 QCOM_GPI_I2C>;
+				dma-names = "tx", "rx";
+				status = "disabled";
+			};
+		};
+
 		/* QUPv3 wrapper 1 (serial engines 6..11 in downstream naming) */
 		qupv3_1: geniqup@ac0000 {
 			compatible = "qcom,geni-se-qup";
