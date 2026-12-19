@@ -1384,7 +1384,7 @@ static int fs19xx_dai_hw_params(struct snd_pcm_substream *substream,
 	snd_pcm_format_t format = params_format(params);
 	int srate = params_rate(params);
 	int chn_size = snd_pcm_format_physical_width(format);
-	int channel = 4;
+	int channel = params_channels(params);
 	int bclk;
 
 	bclk = srate * chn_size * channel;
