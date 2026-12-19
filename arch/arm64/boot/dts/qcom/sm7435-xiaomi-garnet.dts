@@ -328,19 +328,25 @@
 };
 
 /*
- * Audio: ADSP (GPR/q6apm) -> primary MI2S -> FourSemi smart PA.
- * The MI2S port and its pinmux are not confirmed yet: no pinctrl is applied
- * here on purpose (gpio98 is the touchscreen IRQ).
+ * Audio: ADSP (GPR/q6apm) -> quinary MI2S (LPI GPIO6-9) -> FourSemi smart PA.
+ *
+ * Downstream routes the PA through "quin-mi2s" with the lpi_tdm1_{sck,ws,
+ * sd0,sd1} pins (LPI gpio6..9, func2), not through primary MI2S.
+ * The second PA (0x35) is left out of the link on purpose: the FS19xx
+ * driver keeps global state and only one device is used so far.
  */
 &{/} {
 	sound {
 		compatible = "qcom,sm7435-sndcard", "qcom,sm8450-sndcard";
 		model = "Garnet";
-		pri-mi2s-playback-dai-link {
-			link-name = "Primary MI2S Playback";
+		pinctrl-names = "default";
+		pinctrl-0 = <&quin_mi2s_active>;
+
+		quin-mi2s-playback-dai-link {
+			link-name = "Quinary MI2S Playback";
 
 			cpu {
-				sound-dai = <&q6apmbedai PRIMARY_MI2S_RX>;
+				sound-dai = <&q6apmbedai QUINARY_MI2S_RX>;
 			};
 
 			codec {

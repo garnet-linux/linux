@@ -1002,7 +1002,22 @@
 
 						q6apmbedai: bedais {
 							compatible = "qcom,q6apm-lpass-dais";
+							#address-cells = <1>;
+							#size-cells = <0>;
 							#sound-dai-cells = <1>;
+
+							/*
+							 * Smart PA bus: quinary MI2S on LPI GPIO6-9 (downstream
+							 * "quin-mi2s", lpi_tdm1_*).  The bclk handle is what lets
+							 * the machine driver actually start the bit clock;
+							 * without it q6i2s_set_sysclk() is a silent no-op.
+							 */
+							dai@127 {
+								reg = <QUINARY_MI2S_RX>;
+								clocks = <&q6prmcc LPASS_CLK_ID_QUI_MI2S_IBIT
+										   LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+								clock-names = "bclk";
+							};
 						};
 					};
 
@@ -1017,6 +1032,47 @@
 							#clock-cells = <2>;
 						};
 					};
+				};
+			};
+		};
+
+		/*
+		 * LPASS LPI pin controller.  Same block/layout as SM8450 (downstream
+		 * va-macro sits at 0x33f0000 on both).  Needed to mux LPI GPIO6-9 to
+		 * the I2S1 (quinary MI2S) signals that feed the FS19xx smart PA.
+		 */
+		lpass_tlmm: pinctrl@3440000 {
+			compatible = "qcom,sm8450-lpass-lpi-pinctrl";
+			reg = <0x0 0x03440000 0x0 0x20000>,
+			      <0x0 0x034d0000 0x0 0x10000>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&lpass_tlmm 0 0 23>;
+
+			clocks = <&q6prmcc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6prmcc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+			clock-names = "core", "audio";
+
+			quin_mi2s_active: quin-mi2s-active-state {
+				clk-pins {
+					pins = "gpio6";
+					function = "i2s1_clk";
+					drive-strength = <8>;
+					bias-disable;
+				};
+
+				ws-pins {
+					pins = "gpio7";
+					function = "i2s1_ws";
+					drive-strength = <8>;
+					bias-disable;
+				};
+
+				data-pins {
+					pins = "gpio8", "gpio9";
+					function = "i2s1_data";
+					drive-strength = <8>;
+					bias-disable;
 				};
 			};
 		};
