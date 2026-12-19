@@ -2,6 +2,7 @@
 // Copyright (c) 2020, Linaro Limited
 
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/apr.h>
 #include <sound/soc.h>
@@ -1002,6 +1003,16 @@ int audioreach_compr_set_param(struct q6apm_graph *graph,
 }
 EXPORT_SYMBOL_GPL(audioreach_compr_set_param);
 
+/* DEBUG: bit0 skip I2S_INTF_CFG, bit1 skip HW_EP_MF_CFG, bit2 skip FRAME_SIZE_FACTOR */
+static unsigned int ar_i2s_skip;
+module_param(ar_i2s_skip, uint, 0644);
+
+/* DEBUG: override I2S_INTF_CFG fields at runtime: lpaif_type,intf_idx,sd_line,ws_src (-1 = keep) */
+static int ar_i2s_ovr[4] = { -1, -1, -1, -1 };
+module_param_array(ar_i2s_ovr, int, NULL, 0644);
+MODULE_PARM_DESC(ar_i2s_ovr, "debug: override lpaif_type,intf_idx,sd_line,ws_src (-1 keeps)");
+MODULE_PARM_DESC(ar_i2s_skip, "debug: skip params in I2S SET_CFG (bit0 intf, bit1 mf, bit2 fsf)");
+
 static int audioreach_i2s_set_media_format(struct q6apm_graph *graph,
 					   const struct audioreach_module *module,
 					   const struct audioreach_module_config *cfg)
@@ -1010,9 +1021,9 @@ static int audioreach_i2s_set_media_format(struct q6apm_graph *graph,
 	struct apm_module_param_data *param_data;
 	struct apm_i2s_module_intf_cfg *intf_cfg;
 	struct apm_module_hw_ep_mf_cfg *hw_cfg;
-	int ic_sz = APM_I2S_INTF_CFG_PSIZE;
-	int ep_sz = APM_HW_EP_CFG_PSIZE;
-	int fs_sz = APM_FS_CFG_PSIZE;
+	int ic_sz = (ar_i2s_skip & BIT(0)) ? 0 : APM_I2S_INTF_CFG_PSIZE;
+	int ep_sz = (ar_i2s_skip & BIT(1)) ? 0 : APM_HW_EP_CFG_PSIZE;
+	int fs_sz = (ar_i2s_skip & BIT(2)) ? 0 : APM_FS_CFG_PSIZE;
 	int size = ic_sz + ep_sz + fs_sz;
 	void *p;
 
@@ -1023,6 +1034,12 @@ static int audioreach_i2s_set_media_format(struct q6apm_graph *graph,
 	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
 	intf_cfg = p;
 
+	dev_info(graph->dev, "i2s cfg: skip=0x%x lpaif_type=%u intf_idx=%u sd_line=%u fmt=0x%x rate=%u bits=%u ch=%u data_fmt=%u iid=0x%x\n",
+		 ar_i2s_skip, module->hw_interface_type, module->hw_interface_idx,
+		 module->sd_line_idx, cfg->fmt, cfg->sample_rate, cfg->bit_width,
+		 cfg->num_channels, module->data_format, module->instance_id);
+
+	if (ic_sz) {
 	param_data = &intf_cfg->param_data;
 	param_data->module_instance_id = module->instance_id;
 	param_data->error_code = 0;
@@ -1045,8 +1062,20 @@ static int audioreach_i2s_set_media_format(struct q6apm_graph *graph,
 		break;
 	}
 
+	if (ar_i2s_ovr[0] >= 0)
+		intf_cfg->cfg.lpaif_type = ar_i2s_ovr[0];
+	if (ar_i2s_ovr[1] >= 0)
+		intf_cfg->cfg.intf_idx = ar_i2s_ovr[1];
+	if (ar_i2s_ovr[2] >= 0)
+		intf_cfg->cfg.sd_line_idx = ar_i2s_ovr[2];
+	if (ar_i2s_ovr[3] >= 0)
+		intf_cfg->cfg.ws_src = ar_i2s_ovr[3];
+
+	}
+
 	p += ic_sz;
 	hw_cfg = p;
+	if (ep_sz) {
 	param_data = &hw_cfg->param_data;
 	param_data->module_instance_id = module->instance_id;
 	param_data->error_code = 0;
@@ -1058,14 +1087,18 @@ static int audioreach_i2s_set_media_format(struct q6apm_graph *graph,
 	hw_cfg->mf.num_channels = cfg->num_channels;
 	hw_cfg->mf.data_format = module->data_format;
 
+	}
+
 	p += ep_sz;
 	fs_cfg = p;
+	if (fs_sz) {
 	param_data = &fs_cfg->param_data;
 	param_data->module_instance_id = module->instance_id;
 	param_data->error_code = 0;
 	param_data->param_id = PARAM_ID_HW_EP_FRAME_SIZE_FACTOR;
 	param_data->param_size = fs_sz - APM_MODULE_PARAM_DATA_SIZE;
 	fs_cfg->frame_size_factor = 1;
+	}
 
 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
 }
