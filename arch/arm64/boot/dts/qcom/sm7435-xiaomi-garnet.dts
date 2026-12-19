@@ -329,16 +329,13 @@
 
 /*
  * Audio: ADSP (GPR/q6apm) -> primary MI2S -> FourSemi smart PA.
- * Port choice (primary MI2S on I2S0 pins gpio98/99/101/111) is inferred
- * from the pin muxing; verify against the stock sound node if silent.
+ * The MI2S port and its pinmux are not confirmed yet: no pinctrl is applied
+ * here on purpose (gpio98 is the touchscreen IRQ).
  */
 &{/} {
 	sound {
 		compatible = "qcom,sm8250-sndcard";
 		model = "garnet";
-		pinctrl-names = "default";
-		pinctrl-0 = <&pri_mi2s_active>;
-
 		pri-mi2s-playback-dai-link {
 			link-name = "Primary MI2S Playback";
 
@@ -363,37 +360,6 @@
 };
 
 &tlmm {
-	/* Primary MI2S (I2S0) to the smart PAs */
-	pri_mi2s_active: pri-mi2s-active-state {
-		sck-pins {
-			pins = "gpio98";
-			function = "i2s0_sck";
-			drive-strength = <8>;
-			bias-disable;
-		};
-
-		ws-pins {
-			pins = "gpio99";
-			function = "i2s0_ws";
-			drive-strength = <8>;
-			bias-disable;
-		};
-
-		data0-pins {
-			pins = "gpio101";
-			function = "i2s0_data0";
-			drive-strength = <8>;
-			bias-disable;
-		};
-
-		data1-pins {
-			pins = "gpio111";
-			function = "i2s0_data1";
-			drive-strength = <8>;
-			bias-disable;
-		};
-	};
-
 	ts_spi_default: ts-spi-default-state {
 		miso-pins {
 			pins = "gpio10";
