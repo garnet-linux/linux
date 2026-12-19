@@ -1002,23 +1002,7 @@
 
 						q6apmbedai: bedais {
 							compatible = "qcom,q6apm-lpass-dais";
-							#address-cells = <1>;
-							#size-cells = <0>;
 							#sound-dai-cells = <1>;
-
-							dai@16 {
-								reg = <PRIMARY_MI2S_RX>;
-								clocks = <&q6prmcc LPASS_CLK_ID_PRI_MI2S_IBIT
-										   LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
-								clock-names = "bclk";
-							};
-
-							dai@17 {
-								reg = <PRIMARY_MI2S_TX>;
-								clocks = <&q6prmcc LPASS_CLK_ID_PRI_MI2S_IBIT
-										   LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
-								clock-names = "bclk";
-							};
 						};
 					};
 

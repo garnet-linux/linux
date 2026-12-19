@@ -334,8 +334,8 @@
  */
 &{/} {
 	sound {
-		compatible = "qcom,sm8250-sndcard";
-		model = "garnet";
+		compatible = "qcom,sm7435-sndcard", "qcom,sm8450-sndcard";
+		model = "Garnet";
 		pri-mi2s-playback-dai-link {
 			link-name = "Primary MI2S Playback";
 
