@@ -5,12 +5,7 @@
 #include <dt-bindings/clock/qcom,gcc-sm7435.h>
 #include <dt-bindings/clock/qcom,sm7435-gpucc.h>
 #include <dt-bindings/clock/qcom,rpmh.h>
-/*
- * Adreno 710 skeleton. Disabled until gpucc, the interconnect provider
- * and the adreno SMMU exist in sm7435.dtsi. TODO: clocks, power-domains,
- * interconnects, iommus, interrupts, OPP tables (take them from the
- * downstream qcom,kgsl-3d0 node).
- */
+#include <dt-bindings/power/qcom,rpmhpd.h>
 
 &soc {
 	gpu: gpu@3d00000 {
@@ -25,6 +20,8 @@
 		qcom,gmu = <&gmu>;
 		interrupts = <GIC_SPI 300 IRQ_TYPE_LEVEL_HIGH>;
 		iommus = <&adreno_smmu 0 0x400>;
+		nvmem-cells = <&gpu_speed_bin>;
+		nvmem-cell-names = "speed_bin";
 		operating-points-v2 = <&gpu_opp_table>;
 
 		status = "disabled";
@@ -34,23 +31,111 @@
 		};
 
 		gpu_opp_table: opp-table {
-			compatible = "operating-points-v2";
-			/* FIXME: opp-level (rpmh ARC) and opp-peak-kBps per entry */
+			compatible = "operating-points-v2-adreno",
+				     "operating-points-v2";
+
+			opp-940000000 {
+				opp-hz = /bits/ 64 <940000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
+				opp-peak-kBps = <8332031>;
+				opp-supported-hw = <0x21>;
+				qcom,opp-acd-level = <0xa82b5ffd>;
+			};
+
+			opp-900000000 {
+				opp-hz = /bits/ 64 <900000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
+				opp-peak-kBps = <8332031>;
+				opp-supported-hw = <0x02>;
+				qcom,opp-acd-level = <0x882c5ffd>;
+			};
+
+			opp-875000000 {
+				opp-hz = /bits/ 64 <875000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+				opp-peak-kBps = <8332031>;
+				opp-supported-hw = <0x23>;
+				qcom,opp-acd-level = <0x882c5ffd>;
+			};
+
+			opp-844000000 {
+				opp-hz = /bits/ 64 <844000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+				opp-peak-kBps = <8332031>;
+				opp-supported-hw = <0x04>;
+				qcom,opp-acd-level = <0x882c5ffd>;
+			};
+
+			opp-816000000 {
+				opp-hz = /bits/ 64 <816000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+				opp-peak-kBps = <8332031>;
+				opp-supported-hw = <0x27>;
+				qcom,opp-acd-level = <0x882c5ffd>;
+			};
+
+			opp-734000000 {
+				opp-hz = /bits/ 64 <734000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
+				opp-peak-kBps = <6671875>;
+				opp-supported-hw = <0x27>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
+			};
+
+			opp-676000000 {
+				opp-hz = /bits/ 64 <676000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
+				opp-peak-kBps = <6671875>;
+				opp-supported-hw = <0x08>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
+			};
+
+			opp-650000000 {
+				opp-hz = /bits/ 64 <650000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
+				opp-peak-kBps = <6074218>;
+				opp-supported-hw = <0x2f>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
+			};
+
+			opp-612000000 {
+				opp-hz = /bits/ 64 <612000000>;
+				opp-level = <RPMH_REGULATOR_LEVEL_SVS_L2>;
+				opp-peak-kBps = <6671875>;
+				opp-supported-hw = <0x10>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
+			};
+
 			opp-600000000 {
 				opp-hz = /bits/ 64 <600000000>;
-				opp-level = <256>;
+				opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
+				opp-peak-kBps = <5285156>;
+				opp-supported-hw = <0x3f>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
 			};
+
 			opp-500000000 {
 				opp-hz = /bits/ 64 <500000000>;
-				opp-level = <128>;
+				opp-level = <RPMH_REGULATOR_LEVEL_SVS>;
+				opp-peak-kBps = <3972656>;
+				opp-supported-hw = <0x3f>;
+				qcom,opp-acd-level = <0xa82c5ffd>;
 			};
+
 			opp-345000000 {
 				opp-hz = /bits/ 64 <345000000>;
-				opp-level = <64>;
+				opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+				opp-peak-kBps = <2136718>;
+				opp-supported-hw = <0x3f>;
+				qcom,opp-acd-level = <0x882d5ffd>;
 			};
+
 			opp-295000000 {
 				opp-hz = /bits/ 64 <295000000>;
-				opp-level = <56>;
+				opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS_D1>;
+				opp-peak-kBps = <2136718>;
+				opp-supported-hw = <0x3f>;
+				qcom,opp-acd-level = <0xa82e5ffd>;
 			};
 		};
 	};
@@ -65,6 +150,8 @@
 			     <GIC_SPI 305 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "hfi", "gmu";
 		iommus = <&adreno_smmu 5 0x400>;
+		qcom,qmp = <&aoss_qmp>;
+
 		operating-points-v2 = <&gmu_opp_table>;
 		clocks = <&gpucc GPU_CC_AHB_CLK>,
 			 <&gpucc GPU_CC_CX_GMU_CLK>,

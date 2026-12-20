@@ -354,6 +354,14 @@ static const struct adreno_info a7xx_gpus[] = {
 			.gbif_cx = a640_gbif,
 			.gmu_cgc_mode = 0x00020000,
 		},
+		.speedbins = ADRENO_SPEEDBINS(
+			{ 0,	0 },
+			{ 190,	1 },
+			{ 178,	2 },
+			{ 143,	3 },
+			{ 130,	4 },
+			{ 198,	5 },
+		),
 	}, {
 		.chip_ids = ADRENO_CHIP_IDS(0x07030001),
 		.family = ADRENO_7XX_GEN1,
