@@ -6,6 +6,7 @@
  */
 #include <linux/auxiliary_bus.h>
 #include <linux/devm-helpers.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/mutex.h>
@@ -76,6 +77,16 @@ enum qcom_battmgr_variant {
 #define BATT_CHG_CTRL_EN		24
 #define BATT_CHG_CTRL_START_THR		25
 #define BATT_CHG_CTRL_END_THR		26
+
+/*
+ * Milos firmware exposes Xiaomi XM properties through opcode 0x50. Reading
+ * XM_PROP_THERMAL_TEMP runs the fuel-gauge thermal getter, which re-arms the
+ * firmware's fg_monitor timer. The timer stops rescheduling when no charging
+ * source is present, so it must be kicked periodically while discharging.
+ */
+#define BATTMGR_XM_PROPERTY_GET		0x50
+#define MILOS_XM_PROP_THERMAL_TEMP	89
+#define MILOS_FG_MONITOR_INTERVAL	msecs_to_jiffies(10000)
 
 #define BATTMGR_USB_PROPERTY_GET	0x32
 #define BATTMGR_USB_PROPERTY_SET	0x33
@@ -335,6 +346,7 @@ struct qcom_battmgr {
 	struct qcom_battmgr_wireless wireless;
 
 	struct work_struct enable_work;
+	struct delayed_work milos_monitor_work;
 
 	/*
 	 * @lock is used to prevent concurrent power supply requests to the
@@ -528,24 +540,6 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
 			return -EINVAL;
 
 		/*
-		 * Milos firmware's BATT_CAPACITY only ratchets upwards while
-		 * charging and stays stale while discharging. Derive the
-		 * percentage from the coulomb counter and full charge instead.
-		 */
-		if (psp == POWER_SUPPLY_PROP_CAPACITY) {
-			mutex_lock(&battmgr->lock);
-			ret = qcom_battmgr_request_property(battmgr,
-					BATTMGR_BAT_PROPERTY_GET,
-					milos_bat_prop_map[POWER_SUPPLY_PROP_CHARGE_NOW], 0);
-			if (!ret)
-				ret = qcom_battmgr_request_property(battmgr,
-						BATTMGR_BAT_PROPERTY_GET,
-						milos_bat_prop_map[POWER_SUPPLY_PROP_CHARGE_FULL], 0);
-			mutex_unlock(&battmgr->lock);
-			return ret;
-		}
-
-		/*
 		 * The firmware's BATT_POWER_NOW slot reports garbage on
 		 * Milos; derive power from the measured current and voltage.
 		 */
@@ -723,16 +717,6 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
 		val->intval = battmgr->status.capacity;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		if (battmgr->variant == QCOM_BATTMGR_MILOS) {
-			unsigned int percent;
-
-			if (!battmgr->info.last_full_capacity)
-				return -ENODATA;
-			percent = DIV_ROUND_CLOSEST_ULL(100ULL * battmgr->status.capacity,
-							battmgr->info.last_full_capacity);
-			val->intval = clamp(percent, 0, 100);
-			break;
-		}
 		if (battmgr->status.percent == (unsigned int)-1)
 			return -ENODATA;
 		val->intval = battmgr->status.percent;
@@ -1733,6 +1717,16 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			break;
 		}
 		break;
+	case BATTMGR_XM_PROPERTY_GET:
+		if (payload_len != sizeof(resp->intval)) {
+			dev_warn(battmgr->dev,
+				 "invalid payload length for XM property request: %zd\n",
+				 payload_len);
+			battmgr->error = -ENODATA;
+			goto out_complete;
+		}
+		battmgr->error = le32_to_cpu(resp->intval.result);
+		break;
 	case BATTMGR_REQUEST_NOTIFICATION:
 	case BATTMGR_CHG_CTRL_LIMIT_EN:
 		battmgr->error = 0;
@@ -1776,6 +1770,28 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		dev_err(battmgr->dev, "failed to request power notifications\n");
 }
 
+static void qcom_battmgr_milos_monitor_worker(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr,
+						    milos_monitor_work.work);
+	int ret;
+
+	if (!battmgr->service_up)
+		return;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_XM_PROPERTY_GET,
+					    MILOS_XM_PROP_THERMAL_TEMP, 0);
+	mutex_unlock(&battmgr->lock);
+
+	if (ret)
+		dev_dbg(battmgr->dev, "failed to refresh Milos fuel gauge: %d\n", ret);
+
+	if (battmgr->service_up)
+		schedule_delayed_work(&battmgr->milos_monitor_work,
+				      MILOS_FG_MONITOR_INTERVAL);
+}
+
 static void qcom_battmgr_pdr_notify(void *priv, int state)
 {
 	struct qcom_battmgr *battmgr = priv;
@@ -1783,6 +1799,8 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	if (state == SERVREG_SERVICE_STATE_UP) {
 		battmgr->service_up = true;
 		schedule_work(&battmgr->enable_work);
+		if (battmgr->variant == QCOM_BATTMGR_MILOS)
+			schedule_delayed_work(&battmgr->milos_monitor_work, 0);
 	} else {
 		battmgr->service_up = false;
 	}
@@ -1910,6 +1928,13 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 						       battmgr);
 	if (IS_ERR(battmgr->client))
 		return PTR_ERR(battmgr->client);
+
+	if (battmgr->variant == QCOM_BATTMGR_MILOS) {
+		ret = devm_delayed_work_autocancel(dev, &battmgr->milos_monitor_work,
+						   qcom_battmgr_milos_monitor_worker);
+		if (ret)
+			return ret;
+	}
 
 	pmic_glink_client_register(battmgr->client);
 
