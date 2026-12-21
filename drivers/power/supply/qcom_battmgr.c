@@ -472,6 +472,7 @@ static const u8 milos_bat_prop_map[] = {
 	[POWER_SUPPLY_PROP_TEMP] = BATT_TEMP + 1,
 	[POWER_SUPPLY_PROP_TECHNOLOGY] = BATT_TECHNOLOGY + 1,
 	[POWER_SUPPLY_PROP_CHARGE_COUNTER] = BATT_CHG_COUNTER + 1,
+	[POWER_SUPPLY_PROP_CHARGE_NOW] = BATT_CHG_COUNTER + 1,
 	[POWER_SUPPLY_PROP_CYCLE_COUNT] = BATT_CYCLE_COUNT + 1,
 	[POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN] = BATT_CHG_FULL_DESIGN + 1,
 	[POWER_SUPPLY_PROP_CHARGE_FULL] = BATT_CHG_FULL + 1,
@@ -525,6 +526,42 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
 	if (battmgr->variant == QCOM_BATTMGR_MILOS) {
 		if (psp >= ARRAY_SIZE(milos_bat_prop_map))
 			return -EINVAL;
+
+		/*
+		 * Milos firmware's BATT_CAPACITY only ratchets upwards while
+		 * charging and stays stale while discharging. Derive the
+		 * percentage from the coulomb counter and full charge instead.
+		 */
+		if (psp == POWER_SUPPLY_PROP_CAPACITY) {
+			mutex_lock(&battmgr->lock);
+			ret = qcom_battmgr_request_property(battmgr,
+					BATTMGR_BAT_PROPERTY_GET,
+					milos_bat_prop_map[POWER_SUPPLY_PROP_CHARGE_NOW], 0);
+			if (!ret)
+				ret = qcom_battmgr_request_property(battmgr,
+						BATTMGR_BAT_PROPERTY_GET,
+						milos_bat_prop_map[POWER_SUPPLY_PROP_CHARGE_FULL], 0);
+			mutex_unlock(&battmgr->lock);
+			return ret;
+		}
+
+		/*
+		 * The firmware's BATT_POWER_NOW slot reports garbage on
+		 * Milos; derive power from the measured current and voltage.
+		 */
+		if (psp == POWER_SUPPLY_PROP_POWER_NOW) {
+			mutex_lock(&battmgr->lock);
+			ret = qcom_battmgr_request_property(battmgr,
+					BATTMGR_BAT_PROPERTY_GET,
+					milos_bat_prop_map[POWER_SUPPLY_PROP_CURRENT_NOW], 0);
+			if (!ret)
+				ret = qcom_battmgr_request_property(battmgr,
+						BATTMGR_BAT_PROPERTY_GET,
+						milos_bat_prop_map[POWER_SUPPLY_PROP_VOLTAGE_NOW], 0);
+			mutex_unlock(&battmgr->lock);
+			return ret;
+		}
+
 		prop = milos_bat_prop_map[psp];
 	} else {
 		if (psp >= ARRAY_SIZE(sm8350_bat_prop_map))
@@ -635,7 +672,12 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
 		val->intval = battmgr->status.current_now;
 		break;
 	case POWER_SUPPLY_PROP_POWER_NOW:
-		val->intval = battmgr->status.power_now;
+		if (battmgr->variant == QCOM_BATTMGR_MILOS)
+			val->intval = DIV_ROUND_CLOSEST((s64)battmgr->status.current_now *
+							battmgr->status.voltage_now,
+							1000000);
+		else
+			val->intval = battmgr->status.power_now;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (unit != QCOM_BATTMGR_UNIT_mAh)
@@ -681,6 +723,16 @@ static int qcom_battmgr_bat_get_property(struct power_supply *psy,
 		val->intval = battmgr->status.capacity;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
+		if (battmgr->variant == QCOM_BATTMGR_MILOS) {
+			unsigned int percent;
+
+			if (!battmgr->info.last_full_capacity)
+				return -ENODATA;
+			percent = DIV_ROUND_CLOSEST_ULL(100ULL * battmgr->status.capacity,
+							battmgr->info.last_full_capacity);
+			val->intval = clamp(percent, 0, 100);
+			break;
+		}
 		if (battmgr->status.percent == (unsigned int)-1)
 			return -ENODATA;
 		val->intval = battmgr->status.percent;
@@ -1016,6 +1068,7 @@ static const enum power_supply_property milos_bat_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
@@ -1547,6 +1600,12 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			break;
 		case BATT_CURR_NOW:
 			battmgr->status.current_now = le32_to_cpu(resp->intval.value);
+			/*
+			 * Milos firmware reports discharge as positive, while
+			 * the power supply API requires charging to be positive.
+			 */
+			if (battmgr->variant == QCOM_BATTMGR_MILOS)
+				battmgr->status.current_now = -battmgr->status.current_now;
 			break;
 		case BATT_TEMP:
 			val = le32_to_cpu(resp->intval.value);
@@ -1556,7 +1615,12 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->info.technology = le32_to_cpu(resp->intval.value);
 			break;
 		case BATT_CHG_COUNTER:
-			battmgr->info.charge_count = le32_to_cpu(resp->intval.value);
+			val = le32_to_cpu(resp->intval.value);
+			/* Milos firmware reports the remaining charge in mAh */
+			if (battmgr->variant == QCOM_BATTMGR_MILOS)
+				val *= 1000;
+			battmgr->info.charge_count = val;
+			battmgr->status.capacity = val;
 			break;
 		case BATT_CYCLE_COUNT:
 			battmgr->info.cycle_count = le32_to_cpu(resp->intval.value);
