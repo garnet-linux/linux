@@ -1788,8 +1788,9 @@ static void qcom_battmgr_milos_monitor_worker(struct work_struct *work)
 		dev_dbg(battmgr->dev, "failed to refresh Milos fuel gauge: %d\n", ret);
 
 	if (battmgr->service_up)
-		schedule_delayed_work(&battmgr->milos_monitor_work,
-				      MILOS_FG_MONITOR_INTERVAL);
+		queue_delayed_work(system_freezable_wq,
+				   &battmgr->milos_monitor_work,
+				   MILOS_FG_MONITOR_INTERVAL);
 }
 
 static void qcom_battmgr_pdr_notify(void *priv, int state)
@@ -1800,7 +1801,8 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 		battmgr->service_up = true;
 		schedule_work(&battmgr->enable_work);
 		if (battmgr->variant == QCOM_BATTMGR_MILOS)
-			schedule_delayed_work(&battmgr->milos_monitor_work, 0);
+			queue_delayed_work(system_freezable_wq,
+					   &battmgr->milos_monitor_work, 0);
 	} else {
 		battmgr->service_up = false;
 	}
@@ -1893,6 +1895,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					     "failed to register wireless charing power supply\n");
 	} else {
 		battmgr->unit = QCOM_BATTMGR_UNIT_mAh;
+
+		/*
+		 * Battery status notifications arrive while discharging. Don't
+		 * let them abort suspend-to-idle through the power supply's
+		 * wakeup source. USB and wireless supplies can still wake.
+		 */
+		if (battmgr->variant == QCOM_BATTMGR_MILOS)
+			psy_cfg.no_wakeup_source = true;
 
 		if (battmgr->variant == QCOM_BATTMGR_MILOS)
 			psy_desc = &milos_bat_psy_desc;
