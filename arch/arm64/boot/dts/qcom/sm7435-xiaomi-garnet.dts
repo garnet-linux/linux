@@ -12,8 +12,10 @@
 
 /dts-v1/;
 
+#include <dt-bindings/firmware/qcom,scm.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
@@ -112,6 +114,20 @@
 	};
 };
 
+/* Rear flashlight on flash channels 1 and 2, as in the stock camera DT */
+&pm6150l_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <2>;
+		led-max-microamp = <300000>;
+		flash-max-microamp = <1000000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &pm6150l_gpios {
 	/* PM6150L VIN1 is the 1.8 V rail on this board */
 	ts_vddio_default: ts-vddio-default-state {
@@ -143,6 +159,13 @@
 	regulators-1 {
 		compatible = "qcom,pm6150l-rpmh-regulators";
 		qcom,pmic-id = "e";
+
+		/* Microphone bias supply */
+		pm6150l_bob: bob {
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
 
 		pm6150l_l9: ldo9 {
 			regulator-min-microvolt = <3224000>;
@@ -212,6 +235,19 @@
 		pm6450_l14: ldo14 {
 			regulator-min-microvolt = <1150000>;
 			regulator-max-microvolt = <1304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* Audio codec */
+		pm6450_l20: ldo20 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		pm6450_l21: ldo21 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
@@ -342,6 +378,29 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&quin_mi2s_active>;
 
+		audio-routing = "AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT1", "ADC2_OUTPUT",
+				"TX SWR_INPUT0", "ADC3_OUTPUT";
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
 		quin-mi2s-playback-dai-link {
 			link-name = "Quinary MI2S Playback";
 
@@ -357,6 +416,57 @@
 				sound-dai = <&q6apm>;
 			};
 		};
+	};
+};
+
+/ {
+	/* Analog microphones, reset and supplies as in the stock device tree */
+	wcd937x: audio-codec {
+		compatible = "qcom,wcd9370-codec";
+		reset-gpios = <&tlmm 102 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&pm6450_l20>;
+		vdd-rxtx-supply = <&pm6450_l21>;
+		vdd-px-supply = <&pm6450_l21>;
+		vdd-mic-bias-supply = <&pm6150l_bob>;
+		qcom,micbias1-microvolt = <2750000>;
+		qcom,micbias2-microvolt = <2750000>;
+		qcom,micbias3-microvolt = <2750000>;
+		qcom,micbias4-microvolt = <2750000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+		#sound-dai-cells = <1>;
+	};
+};
+
+&rxmacro {
+	status = "okay";
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&vamacro {
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010a00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010a00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
 	};
 };
 
@@ -740,5 +850,75 @@
 };
 
 &mdss_dsi0_phy {
+	status = "okay";
+};
+
+#include <dt-bindings/input/qcom,hv-haptics.h>
+
+/* LRA vibrator on the PM8350B; values from the stock device tree */
+&spmi_bus {
+	pmic@3 {
+		compatible = "qcom,pm8350b", "qcom,spmi-pmic";
+		reg = <0x3 SPMI_USID>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		haptics@f000 {
+			compatible = "qcom,pm8350b-haptics";
+			reg = <0xf000>, <0xf100>, <0xf200>;
+			interrupts = <0x3 0xf0 0x1 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "fifo-empty";
+			qcom,vmax-mv = <3600>;
+			qcom,brake-mode = <BRAKE_CLOSE_LOOP>;
+			qcom,brake-pattern = /bits/ 8 <0xff 0x3f 0x1f>;
+			qcom,lra-period-us = <6667>;
+			qcom,drv-sig-shape = <WF_SINE>;
+			qcom,brake-sig-shape = <WF_SINE>;
+
+			effect_0 {
+				/* CLICK */
+				qcom,effect-id = <0>;
+				qcom,wf-vmax-mv = <3600>;
+				qcom,wf-pattern-data = <0x01f S_PERIOD_T_LRA 0>,
+						       <0x03f S_PERIOD_T_LRA 0>,
+						       <0x05f S_PERIOD_T_LRA 0>,
+						       <0x07f S_PERIOD_T_LRA 0>,
+						       <0x17f S_PERIOD_T_LRA 0>,
+						       <0x15f S_PERIOD_T_LRA 0>,
+						       <0x13f S_PERIOD_T_LRA 0>,
+						       <0x11f S_PERIOD_T_LRA 0>;
+				qcom,wf-pattern-period-us = <6667>;
+				qcom,wf-brake-pattern = /bits/ 8 <0x0 0x0 0x0>;
+				qcom,wf-pattern-preload;
+				qcom,wf-auto-res-disable;
+			};
+		};
+	};
+};
+
+/* Modem remote file system buffer, served by the rmtfs daemon */
+&{/reserved-memory} {
+	rmtfs_mem: rmtfs {
+		compatible = "qcom,rmtfs-mem";
+		size = <0x0 0x282000>;
+		alignment = <0x0 0x1000>;
+		alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+		no-map;
+
+		qcom,client-id = <1>;
+		qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		qcom,use-guard-pages;
+	};
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/sm7435/garnet/modem.mdt";
+	status = "okay";
+};
+
+&ipa {
+	firmware-name = "qcom/sm7435/garnet/ipa_fws.mdt";
+	memory-region = <&ipa_fw_mem>;
+	qcom,gsi-loader = "self";
 	status = "okay";
 };

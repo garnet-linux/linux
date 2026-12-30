@@ -450,3 +450,23 @@ const struct ipa_data ipa_data_v5_2 = {
 	.mem_data		= &ipa_mem_data,
 	.power_data		= &ipa_power_data,
 };
+
+/* SM6450/SM7435 give the modem a smaller share of SMEM than Milos does */
+static const struct ipa_mem_data ipa_mem_data_sm6450 = {
+	.local_count	= ARRAY_SIZE(ipa_mem_local_data),
+	.local		= ipa_mem_local_data,
+	.smem_size	= 0x00009000,
+};
+
+/* Configuration data for SM6450/SM7435, which have IPA v5.2. */
+const struct ipa_data ipa_data_v5_2_sm6450 = {
+	.version		= IPA_VERSION_5_2,
+	.qsb_count		= ARRAY_SIZE(ipa_qsb_data),
+	.qsb_data		= ipa_qsb_data,
+	.modem_route_count	= 11,
+	.endpoint_count		= ARRAY_SIZE(ipa_gsi_endpoint_data),
+	.endpoint_data		= ipa_gsi_endpoint_data,
+	.resource_data		= &ipa_resource_data,
+	.mem_data		= &ipa_mem_data_sm6450,
+	.power_data		= &ipa_power_data,
+};
