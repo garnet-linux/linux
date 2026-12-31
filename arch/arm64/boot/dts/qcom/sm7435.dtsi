@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Qualcomm SM7435 (Snapdragon 7s Gen 2, "parrot") - STAGE 1 skeleton
- *
- * Only what is needed to boot to an initramfs via UEFI:
- * CPUs, PSCI, GICv3, arch timer, reserved memory, ramoops,
- * plus SCM/SMMU, GPI DMA/QUPv3, UFS, USB and SPMI/RPMh (the latter
- * only so that board DTS files can describe PMIC regulators).
- * Values taken from the stock DTB (Mu-Silicium Resources/DTBs/garnet.dts).
- *
- * NOT here yet: display, interconnect, most clocks and pinctrl, ...
+ * Qualcomm SM7435 (Snapdragon 7s Gen 2, "parrot") 
  */
 
 #include <dt-bindings/clock/qcom,gcc-sm7435.h>
